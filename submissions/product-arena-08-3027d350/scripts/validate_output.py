@@ -149,6 +149,33 @@ def audit_result(case_obj: dict[str, Any], result_obj: dict[str, Any], struct_ob
         for pg, orders in per_page.items():
             if orders != sorted(orders):
                 errors.append(f"Non-monotonic reading_order on page {pg}")
+            if str(struct_obj.get("schema_version", "")).startswith("reading-pdf-parser/v5-red") and orders != list(range(1, len(orders) + 1)):
+                errors.append(f"Non-contiguous reading_order on page {pg}: {orders}")
+
+        if str(struct_obj.get("schema_version", "")).startswith("reading-pdf-parser/v5-red"):
+            coverage = struct_obj.get("page_coverage")
+            if not isinstance(coverage, list):
+                errors.append("Red candidate IR requires a page_coverage list (including no-text pages).")
+            else:
+                covered_pages = [row.get("page") for row in coverage if isinstance(row, dict)]
+                expected_pages = list(range(1, int(struct_obj.get("page_count", 0)) + 1))
+                if sorted(covered_pages) != expected_pages or len(covered_pages) != len(set(covered_pages)):
+                    errors.append(f"page_coverage must reconcile every page exactly once: expected {expected_pages}, got {covered_pages}")
+                for row in coverage:
+                    if not isinstance(row, dict) or "coverage_ratio" not in row or "final_coverage_ratio" not in row:
+                        errors.append("Each page_coverage row needs initial and final coverage_ratio (null allowed for no-text pages).")
+                        break
+            anomalies = struct_obj.get("quality_anomalies") or {}
+            for key in ("formula", "font", "geometry"):
+                if not isinstance(anomalies.get(key), list):
+                    errors.append(f"Red candidate IR requires quality_anomalies.{key} list")
+            for group in struct_obj.get("table_groups") or []:
+                if group.get("cross_page") and (len(group.get("pages") or []) < 2 or group.get("row_count_with_provenance") != len(group.get("rows_with_provenance") or [])):
+                    errors.append(f"Invalid cross-page table provenance group: {group.get('table_group_id')}")
+            ocr_attempted = (struct_obj.get("quality_summary") or {}).get("ocr_pages_attempted") or []
+            ocr_applied = (struct_obj.get("quality_summary") or {}).get("ocr_pages_applied") or []
+            if set(ocr_attempted) - set(ocr_applied) and not result_obj.get("uncertainty"):
+                errors.append("Unsuccessful OCR attempt requires explicit result.uncertainty")
 
     return {
         "passed": len(errors) == 0,
@@ -192,7 +219,16 @@ def run_self_test() -> int:
     r2 = audit_result(case_ok, res_bad, struct_bad)
     assert not r2["passed"] and r2["error_count"] >= 4, f"Expected >=4 failures, got {r2}"
 
-    print("validate_output.py V4 self-test PASSED (optional --structure, custom contracts, direct garble & IR checks verified)")
+    # 5. Red candidate must account for every real page, including a no-text scan.
+    red_ok = {"schema_version": "reading-pdf-parser/v5-red", "page_count": 1, "page_coverage": [{"page": 1, "coverage_ratio": None, "final_coverage_ratio": None}], "quality_anomalies": {"formula": [], "font": [], "geometry": []}, "quality_summary": {"ocr_pages_attempted": [], "ocr_pages_applied": []}, "blocks": [], "table_groups": []}
+    red_result = {"case_id": "test-custom-02", "status": "partial", "title": "scan", "tables": [], "uncertainty": ["OCR unavailable"]}
+    red_missing = dict(red_ok)
+    red_missing["page_coverage"] = []
+    assert audit_result(case_custom, red_result, red_ok)["passed"]
+    red_bad = audit_result(case_custom, red_result, red_missing)
+    assert not red_bad["passed"] and any("every page" in x for x in red_bad["errors"])
+
+    print("validate_output.py red-candidate self-test PASSED (contract + every-page coverage + OCR/anomaly/table checks)")
     return 0
 
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Zero-dependency multi-paper JATS/JSON/XML Literature Knowledge Graph engine (V4, Reading-15).
+"""Zero-dependency multi-paper JATS/JSON/XML Literature Knowledge Graph engine (V5-red-candidate, Reading-15).
 
 Synthesizes architectural invariants from HKUDS/LightRAG, microsoft/graphrag, and Future-House/paper-qa:
 - Schema-adaptive multi-paper corpus ingestion (nested JSON, JATS XML, MD/TXT fallback) with strict metadata isolation
@@ -109,6 +109,21 @@ def norm_key(s: str) -> str:
 
 def strip_scope_suffix(name: str) -> str:
     return SCOPE_SUFFIX_RE.sub("", str(name or "").strip()).strip()
+
+
+def canonical_doi(value: Any) -> str:
+    """DOI comparison key; prevents syntactic variants from hiding cross-paper leakage."""
+    doi = norm_text(str(value or ""))
+    doi = re.sub(r"^(?:https?://(?:dx\.)?doi\.org/|doi:\s*)", "", doi)
+    return doi.strip().rstrip(".")
+
+
+def numeric_tokens(value: Any) -> tuple[str, ...]:
+    """Numeric spellings used to detect objective quote/value conflicts, never unit equivalence."""
+    vals = []
+    for match in re.finditer(r"(?<![a-z0-9])[-+]?\d[\d,]*(?:\.\d+)?", norm_text(str(value or ""))):
+        vals.append(match.group(0).replace(",", "").lstrip("+"))
+    return tuple(vals)
 
 
 def _stem_token(tok: str) -> str:
@@ -388,12 +403,112 @@ def _infer_sid_from_filename(fpath: Path, file_to_sid: dict[str, str], default_p
     return fpath.stem
 
 
+CANDIDATE_NGRAM_STOP = STOPWORDS | {
+    "however", "therefore", "thus", "moreover", "furthermore", "using", "used",
+    "show", "shows", "shown", "showed", "reported", "results", "result", "study",
+    "figure", "fig", "table", "section", "respectively", "compared", "based",
+}
+CANDIDATE_TOKEN_RE = re.compile(r"[a-zα-ωµ]+(?:[-–][a-z0-9α-ωµ]+)*|[a-z]*\d+[a-z0-9+\-/]*", re.IGNORECASE)
+
+
+def _candidate_surface_forms(text: str) -> list[tuple[str, int, int]]:
+    """Conservative lexical recall aid with exact source spans, not NER/merge decisions."""
+    tokens = list(CANDIDATE_TOKEN_RE.finditer(text))
+    forms: dict[str, tuple[str, int, int]] = {}
+    for n in (1, 2, 3, 4):
+        for i in range(0, len(tokens) - n + 1):
+            parts = tokens[i : i + n]
+            raw_parts = [p.group(0) for p in parts]
+            low = [p.lower() for p in raw_parts]
+            if low[0] in CANDIDATE_NGRAM_STOP or low[-1] in CANDIDATE_NGRAM_STOP:
+                continue
+            if any(p in {"et", "al", "vs", "ca"} for p in low):
+                continue
+            if n == 1:
+                p = raw_parts[0]
+                # Lowercase generic single words are deliberately excluded; retain acronyms,
+                # chemical formulae, Greek symbols, and alphanumeric scientific names.
+                if not (len(p) >= 2 and (any(ch.isupper() for ch in p[1:]) or p.isupper() or any(ch.isdigit() for ch in p) or any(ch in "αβγδεζηθκλμνπρστφχψωµ" for ch in p.lower()))):
+                    continue
+            start, end = parts[0].start(), parts[-1].end()
+            display = text[start:end].strip()
+            if len(display) > 100:
+                continue
+            key = " ".join(content_tokens(" ".join(raw_parts), stem=True))
+            if len(key) >= 3:
+                forms.setdefault(key, (display, start, end))
+    return list(forms.values())
+
+
+def build_cross_paper_candidate_entities(paragraphs: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
+    """One-step ingest output consumed by both extraction passes.
+
+    Every mention remains bound to one independent source_id. Multiple formats of that source do
+    not increase paper_count. Shared normalized text is a review candidate only—never an alias merge.
+    """
+    buckets: dict[str, dict[str, Any]] = {}
+    for anchor, para in sorted(paragraphs.items()):
+        sid = str(para.get("source_id") or "")
+        text = str(para.get("text") or "")
+        if not sid or not text:
+            continue
+        seen_here: set[str] = set()
+        for surface, span_start, span_end in _candidate_surface_forms(text)[:240]:
+            key = " ".join(content_tokens(surface, stem=True))
+            if key in seen_here:
+                continue
+            seen_here.add(key)
+            bucket = buckets.setdefault(key, {"normalized_form": key, "mentions": {}, "surface_forms": set()})
+            bucket["surface_forms"].add(surface)
+            mention = bucket["mentions"].setdefault(sid, {"source_id": sid, "anchors": [], "surface_forms": set()})
+            mention["surface_forms"].add(surface)
+            if len(mention["anchors"]) < 4:
+                raw_start = max(0, span_start - 70)
+                raw_end = min(len(text), span_end + 70)
+                quote = text[raw_start:raw_end].strip()
+                # Quote stripping cannot remove surface because the exact regex span stays interior.
+                assert surface in quote and quote in text, "Candidate evidence must preserve its exact source surface span"
+                mention["anchors"].append({
+                    "source_id": sid,
+                    "paragraph_id": str(para.get("paragraph_id") or ""),
+                    "locator_type": "jats_paragraph_id",
+                    "quote": quote,
+                    "surface_form": surface,
+                })
+    out: list[dict[str, Any]] = []
+    for key, bucket in buckets.items():
+        if len(bucket["mentions"]) < 2:
+            continue
+        mentions = []
+        for sid, mention in sorted(bucket["mentions"].items()):
+            mentions.append({
+                "source_id": sid,
+                "surface_forms": sorted(mention["surface_forms"], key=str.lower),
+                "evidence": mention["anchors"],
+            })
+        out.append({
+            "candidate_id": f"shared_{len(out) + 1:04d}",
+            "normalized_form": key,
+            "surface_forms": sorted(bucket["surface_forms"], key=str.lower),
+            "source_count_independent": len(mentions),
+            "source_mentions": mentions,
+            "status": "REVIEW_REQUIRED",
+            "recommended_use": "Pass-1 entity recall and Pass-2 alias/condition adjudication; not a merge decision.",
+            "merge_prohibited_without_semantic_review": True,
+        })
+    out.sort(key=lambda c: (-c["source_count_independent"], -sum(len(m["evidence"]) for m in c["source_mentions"]), c["normalized_form"]))
+    for idx, cand in enumerate(out, start=1):
+        cand["candidate_id"] = f"shared_{idx:04d}"
+    return out
+
+
 def ingest_corpus(input_dir: Path) -> dict[str, Any]:
-    """Universal schema-adaptive multi-paper ingestor with strict per-paper metadata isolation."""
+    """Adaptive isolated ingest plus paragraph variants and cross-paper extraction candidates."""
     input_dir = Path(input_dir)
     papers, file_to_sid = _parse_manifest(input_dir / "corpus-manifest.json")
     default_primary = next(iter(papers.keys()), "primary")
     paragraphs: dict[str, dict[str, Any]] = {}
+    paragraph_variants: dict[str, list[dict[str, Any]]] = {}
     has_pdf_pages = False
     file_sources_seen: dict[str, set[str]] = {}
     ingested_files: list[str] = []
@@ -423,6 +538,9 @@ def ingest_corpus(input_dir: Path) -> dict[str, Any]:
             return
         key = f"{sid}::{pid}"
         rec = {"source_id": sid, "paragraph_id": pid, "text": clean, "file": fname, "section": section}
+        variants = paragraph_variants.setdefault(key, [])
+        if not any(norm_spaced(v["text"]) == norm_spaced(clean) for v in variants):
+            variants.append(rec)
         if overwrite or key not in paragraphs:
             paragraphs[key] = rec
         ensure_paper(sid, fname=fname, allow_meta=False)
@@ -655,30 +773,76 @@ def ingest_corpus(input_dir: Path) -> dict[str, Any]:
                 "note": "Same-paper multi-format files; NOT independent cross-paper evidence.",
             })
 
-    hash_map: dict[str, list[str]] = {}
+    identity_buckets: dict[str, list[str]] = {}
     for sid, pinfo in papers.items():
-        h = pinfo.get("sha256")
+        h = str(pinfo.get("sha256") or "").strip().lower()
+        doi = canonical_doi(pinfo.get("doi"))
         if h:
-            hash_map.setdefault(str(h).lower(), []).append(sid)
-    for h, sids in hash_map.items():
+            identity_buckets.setdefault(f"sha256:{h}", []).append(sid)
+        if doi:
+            identity_buckets.setdefault(f"doi:{doi}", []).append(sid)
+    identity_warnings: list[str] = []
+    identity_parent = {sid: sid for sid in papers}
+    def identity_root(sid: str) -> str:
+        while identity_parent[sid] != sid:
+            identity_parent[sid] = identity_parent[identity_parent[sid]]
+            sid = identity_parent[sid]
+        return sid
+    for identity, sids in identity_buckets.items():
         if len(sids) >= 2:
+            first = sids[0]
+            for other in sids[1:]:
+                ra, rb = identity_root(first), identity_root(other)
+                if ra != rb:
+                    identity_parent[rb] = ra
             duplicate_format_groups.append({
                 "source_ids": sorted(sids),
-                "sha256": h,
-                "note": "Identical source hash across entries; verify they are not the same paper.",
+                "identity": identity,
+                "note": "Same DOI/hash across source_ids; not independent papers until proven otherwise.",
+            })
+            identity_warnings.append(f"same_paper_identity_across_source_ids: {identity} -> {sorted(sids)}")
+
+    format_variant_count = 0
+    numeric_variant_conflicts: list[dict[str, Any]] = []
+    compact_variants: dict[str, list[dict[str, Any]]] = {}
+    for key, variants in paragraph_variants.items():
+        if len(variants) < 2:
+            continue
+        format_variant_count += 1
+        compact_variants[key] = variants
+        numeric_sets = {numeric_tokens(v["text"]) for v in variants}
+        if len(numeric_sets) > 1:
+            numeric_variant_conflicts.append({
+                "anchor": key,
+                "files": [v["file"] for v in variants],
+                "note": "Same-paper format variants disagree numerically; inspect source XML, never average values.",
             })
 
+    shared_candidates = build_cross_paper_candidate_entities(paragraphs)
     locator_mode = "pdf_page" if has_pdf_pages else "jats_paragraph_id"
     return {
         "locator_type": locator_mode,
         "has_pdf_pages": has_pdf_pages,
         "paper_count": len(papers),
+        "independent_paper_count": len({identity_root(sid) for sid in papers}),
         "paragraph_count": len(paragraphs),
         "ingested_files": ingested_files,
         "file_to_source_id": file_to_sid,
         "duplicate_format_groups": duplicate_format_groups,
+        "identity_warnings": identity_warnings,
+        "paragraph_variants": compact_variants,
+        "same_paper_format_variant_count": format_variant_count,
+        "same_paper_numeric_variant_conflicts": numeric_variant_conflicts,
+        "cross_paper_shared_candidate_entities": shared_candidates,
+        "cross_paper_shared_candidate_count": len(shared_candidates),
+        "candidate_entity_semantics": "Lexical recall only: every candidate requires two-pass semantic and condition review; same-paper formats never increase source_count_independent.",
         "papers": papers,
         "paragraphs": paragraphs,
+        "enhancement_coverage": {
+            "dual_independent_paper_isolation": {"implemented": True, "evidence": "manifest DOI/hash identity groups and independent_paper_count", "local_test": "covered by tests/run_red_blue.py clean_case; see RED_BLUE_REPORT.md"},
+            "shared_candidates_for_two_pass_extraction": {"implemented": True, "evidence": "cross_paper_shared_candidate_entities with independent source_mentions", "local_test": "covered by tests/run_red_blue.py clean_case; see RED_BLUE_REPORT.md"},
+            "same_paper_format_deduplication": {"implemented": True, "evidence": "paragraph_variants and duplicate_format_groups", "local_test": "covered by tests/run_red_blue.py clean_case; see RED_BLUE_REPORT.md"},
+        },
     }
 
 
@@ -1275,11 +1439,13 @@ def export_graphml(kg_raw: dict[str, Any]) -> str:
         '  <key id="d_aliases" for="node" attr.name="aliases" attr.type="string"/>',
         '  <key id="d_sources" for="node" attr.name="source_ids" attr.type="string"/>',
         '  <key id="d_n_anchors" for="node" attr.name="evidence_anchors" attr.type="string"/>',
+        '  <key id="d_n_quotes" for="node" attr.name="evidence_quotes_json" attr.type="string"/>',
         '  <key id="d_rel" for="edge" attr.name="relation_type" attr.type="string"/>',
         '  <key id="d_cond" for="edge" attr.name="condition" attr.type="string"/>',
         '  <key id="d_attr" for="edge" attr.name="attribution" attr.type="string"/>',
         '  <key id="d_strength" for="edge" attr.name="evidence_strength" attr.type="string"/>',
         '  <key id="d_e_anchors" for="edge" attr.name="evidence_anchors" attr.type="string"/>',
+        '  <key id="d_e_quotes" for="edge" attr.name="evidence_quotes_json" attr.type="string"/>',
         '  <graph id="LiteratureKG" edgedefault="directed">',
     ]
     for n in kg.get("nodes") or []:
@@ -1289,6 +1455,7 @@ def export_graphml(kg_raw: dict[str, Any]) -> str:
         n_aliases = xml_escape(";".join(str(a) for a in (n.get("aliases") or [])))
         n_sources = xml_escape(";".join(_node_sources(n)))
         n_anchors = xml_escape(";".join(_edge_anchors(n.get("evidence") or [])))
+        n_quotes = xml_escape(json.dumps(n.get("evidence") or [], ensure_ascii=False, separators=(",", ":")))
         lines.append(
             f'    <node id="{nid}">'
             f'<data key="d_name">{n_name}</data>'
@@ -1296,6 +1463,7 @@ def export_graphml(kg_raw: dict[str, Any]) -> str:
             f'<data key="d_aliases">{n_aliases}</data>'
             f'<data key="d_sources">{n_sources}</data>'
             f'<data key="d_n_anchors">{n_anchors}</data>'
+            f'<data key="d_n_quotes">{n_quotes}</data>'
             f'</node>'
         )
     for idx, e in enumerate(kg.get("edges") or [], start=1):
@@ -1307,6 +1475,7 @@ def export_graphml(kg_raw: dict[str, Any]) -> str:
         attr = xml_escape(str(e.get("attribution", "")))
         strength = xml_escape(str(e.get("evidence_strength", "")))
         e_anchors = xml_escape(";".join(_edge_anchors(e.get("evidence") or [])))
+        e_quotes = xml_escape(json.dumps(e.get("evidence") or [], ensure_ascii=False, separators=(",", ":")))
         lines.append(
             f'    <edge id="{eid}" source="{src}" target="{tgt}">'
             f'<data key="d_rel">{rel}</data>'
@@ -1314,6 +1483,7 @@ def export_graphml(kg_raw: dict[str, Any]) -> str:
             f'<data key="d_attr">{attr}</data>'
             f'<data key="d_strength">{strength}</data>'
             f'<data key="d_e_anchors">{e_anchors}</data>'
+            f'<data key="d_e_quotes">{e_quotes}</data>'
             f'</edge>'
         )
     lines.extend(["  </graph>", "</graphml>", ""])
@@ -1388,6 +1558,99 @@ def evaluate_mention_grounding(node: dict[str, Any], para_texts: list[str]) -> t
     return "FAIL", best_ratio
 
 
+def audit_structured_numeric_conflicts(kg: dict[str, Any], edges: list[dict[str, Any]], decisions: list[dict[str, Any]]) -> tuple[list[str], list[str]]:
+    """Check only explicit structured finding slots; different conditions remain independent."""
+    errors: list[str] = []
+    warnings: list[str] = []
+    slots: dict[tuple[str, str, str, str], list[dict[str, Any]]] = {}
+    for node in kg.get("nodes") or []:
+        if _node_type(node) != "Finding" or not all(k in node for k in ("subject", "metric", "condition", "value")):
+            continue
+        for evidence in node.get("evidence") or []:
+            if not isinstance(evidence, dict) or not evidence.get("source_id"):
+                continue
+            key = (
+                str(evidence["source_id"]), norm_key(node["subject"]),
+                norm_key(node["metric"]), norm_key(node["condition"]),
+            )
+            slots.setdefault(key, []).append(node)
+    contradictions = {
+        frozenset((str(e.get("source")), str(e.get("target"))))
+        for e in edges if e.get("relation_type") == "contradicts"
+    }
+    conflict_pairs = {
+        frozenset((str(d.get("node_a")), str(d.get("node_b"))))
+        for d in decisions if str(d.get("decision") or "").lower() == "conflict_kept_separate"
+    }
+    for slot, group in slots.items():
+        unique_nodes = {str(n.get("id")): n for n in group}
+        values = {norm_text(str(n.get("value"))) for n in unique_nodes.values()}
+        if len(values) < 2:
+            continue
+        ids = set(unique_nodes)
+        resolved_pair = any(
+            frozenset((a, b)) in contradictions and frozenset((a, b)) in conflict_pairs
+            for a in ids for b in ids if a != b
+        )
+        if resolved_pair:
+            warnings.append(
+                f"REVIEW_WARN: source_numeric_conflict_preserved: {slot[0]} {slot[1]}/{slot[2]} under {slot[3]} "
+                f"has values {sorted(values)}; retained as separate contradicting findings"
+            )
+        else:
+            errors.append(
+                f"HARD_ERROR: unresolved_source_numeric_conflict: {slot[0]} {slot[1]}/{slot[2]} under {slot[3]} "
+                f"has values {sorted(values)} without conflict_kept_separate + contradicts evidence"
+            )
+    return errors, warnings
+
+
+def audit_executed_queries(corpus: dict[str, Any], queries: list[dict[str, Any]]) -> tuple[list[str], list[str]]:
+    """Reject placeholder query arrays and malformed result shapes, while allowing honest indeterminate/ambiguous."""
+    errors: list[str] = []
+    warnings: list[str] = []
+    if len(queries) < 3:
+        return [f"insufficient_queries: expected >=3 executed queries, found {len(queries)}"], warnings
+    ids = [str(q.get("query_id") or "") for q in queries]
+    if any(not qid for qid in ids) or len(set(ids)) != len(ids):
+        errors.append("invalid_query_execution: query_id values must be present and unique")
+    modes = {str(q.get("type") or q.get("mode") or "") for q in queries}
+    if len(modes) < 3:
+        warnings.append(f"REVIEW_WARN: limited_query_mode_coverage: executed modes are {sorted(modes)}; --auto covers four modes")
+    paras = corpus.get("paragraphs") or {}
+    for idx, q in enumerate(queries, start=1):
+        qtype = str(q.get("type") or q.get("mode") or "")
+        status = str(q.get("status") or "")
+        if qtype not in {"compare", "path", "neighborhood", "verify_relation", "alias"}:
+            errors.append(f"invalid_query_execution: query[{idx}] unknown mode {qtype!r}")
+        if status not in {"answered", "supported", "contradicted", "indeterminate", "ambiguous", "resolved"}:
+            errors.append(f"invalid_query_execution: query[{idx}] missing/invalid status {status!r}")
+        if status == "answered":
+            if qtype == "path":
+                hops = q.get("path_edges") or []
+                if not hops or q.get("hop_count") != len(hops):
+                    errors.append(f"invalid_query_execution: answered path query[{idx}] lacks consistent path_edges/hop_count")
+            elif qtype == "neighborhood" and not (q.get("nodes") and q.get("edges")):
+                errors.append(f"invalid_query_execution: answered neighborhood query[{idx}] lacks result subgraph")
+            elif qtype == "compare" and not (q.get("matched_nodes") and q.get("by_paper")):
+                errors.append(f"invalid_query_execution: answered compare query[{idx}] lacks matched_nodes/by_paper")
+        if status == "supported" and qtype == "verify_relation" and not q.get("supporting_edges"):
+            errors.append(f"invalid_query_execution: supported relation query[{idx}] lacks supporting_edges")
+        if status == "ambiguous" and len(q.get("candidate_node_ids") or []) < 2:
+            errors.append(f"invalid_query_execution: ambiguous query[{idx}] lacks >=2 candidates")
+        for ev in q.get("evidence_quotes") or []:
+            if not isinstance(ev, dict):
+                errors.append(f"invalid_query_execution: query[{idx}] malformed evidence quote")
+                continue
+            key = f"{ev.get('source_id', '')}::{ev.get('paragraph_id', '')}"
+            quote = str(ev.get("quote") or "")
+            if paras and key not in paras:
+                errors.append(f"invalid_query_execution: query[{idx}] evidence missing anchor {key}")
+            elif paras and (not quote or norm_spaced(quote) not in norm_spaced(str(paras[key].get("text") or ""))):
+                warnings.append(f"REVIEW_WARN: query[{idx}] evidence quote is approximate; inspect {key}")
+    return errors, warnings
+
+
 def audit_kg(corpus: dict[str, Any], kg_raw: dict[str, Any], case_doc: dict[str, Any] | None = None) -> dict[str, Any]:
     """Full-graph provenance, smart mention grounding, anti-self-loop, metadata isolation, alignment & >=3 queries audit."""
     kg = extract_kg_view(kg_raw)
@@ -1399,7 +1662,13 @@ def audit_kg(corpus: dict[str, Any], kg_raw: dict[str, Any], case_doc: dict[str,
 
     nodes = kg.get("nodes") or []
     edges = kg.get("edges") or []
-    node_ids = {str(n.get("id")) for n in nodes if n.get("id")}
+    raw_node_ids = [str(n.get("id")) for n in nodes if n.get("id")]
+    raw_edge_ids = [str(e.get("id")) for e in edges if e.get("id")]
+    node_ids = set(raw_node_ids)
+    for nid in sorted({x for x in raw_node_ids if raw_node_ids.count(x) > 1}):
+        errors.append(f"duplicate_node_id: {nid!r} is not a closed-world unique identifier")
+    for eid in sorted({x for x in raw_edge_ids if raw_edge_ids.count(x) > 1}):
+        errors.append(f"duplicate_edge_id: {eid!r} is not a closed-world unique identifier")
 
     # 1. Paper metadata isolation & same-paper duplicate-format fraud check
     papers = kg.get("papers") or []
@@ -1409,7 +1678,7 @@ def audit_kg(corpus: dict[str, Any], kg_raw: dict[str, Any], case_doc: dict[str,
     seen_hashes: dict[str, str] = {}
     for p in papers:
         sid = str(p.get("source_id") or p.get("paper_id") or "")
-        doi = str(p.get("doi") or "").strip().lower()
+        doi = canonical_doi(p.get("doi"))
         title = norm_text(str(p.get("title") or ""))
         raw_auth = p.get("authors")
         auth_sig = norm_text(",".join(str(a) for a in raw_auth)) if isinstance(raw_auth, list) else norm_text(str(raw_auth or ""))
@@ -1418,8 +1687,11 @@ def audit_kg(corpus: dict[str, Any], kg_raw: dict[str, Any], case_doc: dict[str,
             if doi in seen_dois and seen_dois[doi] != sid:
                 errors.append(f"metadata_contamination: DOI {doi!r} duplicated on {seen_dois[doi]} and {sid}")
             seen_dois[doi] = sid
+            expected_doi = canonical_doi((corpus_papers.get(sid) or {}).get("doi"))
+            if expected_doi and doi != expected_doi:
+                errors.append(f"metadata_contamination: paper {sid!r} DOI {doi!r} != manifest DOI {expected_doi!r}")
             for c_sid, c_meta in corpus_papers.items():
-                c_doi = str(c_meta.get("doi") or "").strip().lower()
+                c_doi = canonical_doi(c_meta.get("doi"))
                 if c_doi and c_doi == doi and c_sid != sid:
                     errors.append(f"metadata_contamination: paper {sid!r} copied DOI {doi!r} belonging to {c_sid!r}")
         if title and len(title) >= 12:
@@ -1464,7 +1736,14 @@ def audit_kg(corpus: dict[str, Any], kg_raw: dict[str, Any], case_doc: dict[str,
                 or str(ev.get("locator_type") or "").lower() == "pdf_page"
                 or (FAKE_PAGE_PID_RE.match(pid) and key not in paras)
             ):
-                errors.append(f"fabricated_pdf_page: {owner} emitted PDF page locator on JATS-only corpus.")
+                errors.append(f"HARD_ERROR: fabricated_pdf_page: {owner} emitted PDF page locator on JATS-only corpus.")
+            locator = str(ev.get("locator_type") or "").strip().lower()
+            if jats_only and key in paras and locator != "jats_paragraph_id":
+                errors.append(f"HARD_ERROR: invalid_jats_locator_type: {owner} anchor {key!r} must use jats_paragraph_id")
+            ev_doi = canonical_doi(ev.get("doi"))
+            expected_doi = canonical_doi((corpus_papers.get(sid) or {}).get("doi"))
+            if ev_doi and expected_doi and ev_doi != expected_doi:
+                errors.append(f"HARD_ERROR: evidence_doi_contamination: {owner} anchor {key!r} carries DOI {ev_doi!r}, expected {expected_doi!r}")
             if paras and key not in paras:
                 errors.append(f"unresolved_corpus_anchor: {owner} references missing anchor {key!r}")
             elif paras:
@@ -1475,8 +1754,14 @@ def audit_kg(corpus: dict[str, Any], kg_raw: dict[str, Any], case_doc: dict[str,
                 elif norm_spaced(quote) not in norm_spaced(ptext) and norm_text(quote) not in norm_text(ptext):
                     qt = set(re.findall(r"[a-z0-9\u4e00-\u9fff]+", norm_spaced(quote)))
                     st = set(re.findall(r"[a-z0-9\u4e00-\u9fff]+", norm_spaced(ptext)))
-                    if not qt or (len(qt & st) / len(qt)) < 0.75:
+                    overlap = (len(qt & st) / len(qt)) if qt else 0.0
+                    if not qt or overlap < 0.75:
                         errors.append(f"quote_not_grounded: {owner} quote failed verbatim grounding in {key}")
+                    else:
+                        warnings.append(f"REVIEW_WARN: approximate_quote_match: {owner} quote has {overlap:.0%} token overlap in {key}; verify verbatim text")
+                    qnums, pnums = set(numeric_tokens(quote)), set(numeric_tokens(ptext))
+                    if qnums and not qnums.issubset(pnums):
+                        errors.append(f"HARD_ERROR: quote_numeric_conflict: {owner} quote numbers {sorted(qnums - pnums)} absent from {key}")
         return resolved_texts
 
     # 2. Node provenance + smart normalized entity-mention grounding audit
@@ -1491,18 +1776,27 @@ def audit_kg(corpus: dict[str, Any], kg_raw: dict[str, Any], case_doc: dict[str,
             if isinstance(ev, dict) and ev.get("source_id"):
                 kg_source_ids.add(str(ev["source_id"]).strip())
         resolved_texts = check_evidence(ev_list, f"node:{nid}")
+        # Audit each anchor independently. Aggregating Paper 1 + Paper 2 text can launder an
+        # entity mentioned only in Paper 1 through an unrelated Paper 2 evidence anchor.
         if paras and resolved_texts:
-            status, ratio = evaluate_mention_grounding(n, resolved_texts)
-            if status == "FAIL":
-                errors.append(
-                    f"HARD_ERROR: unmentioned_hallucinated_node: node:{nid} ({n.get('name')!r}) "
-                    f"name/aliases overlap {ratio:.0%} (<50%) in cited paragraph text"
-                )
-            elif status == "WARN":
-                warnings.append(
-                    f"REVIEW_WARN: partial_mention_match: node:{nid} ({n.get('name')!r}) "
-                    f"matched {ratio:.0%} (50-75%) of tokens in cited paragraph text"
-                )
+            for ev in ev_list:
+                if not isinstance(ev, dict):
+                    continue
+                key = f"{str(ev.get('source_id') or '').strip()}::{str(ev.get('paragraph_id') or '').strip()}"
+                if key not in paras:
+                    continue
+                anchor_text = str(paras[key].get("text") or "")
+                status, ratio = evaluate_mention_grounding(n, [anchor_text])
+                if status == "FAIL":
+                    errors.append(
+                        f"HARD_ERROR: unmentioned_hallucinated_node: node:{nid} ({n.get('name')!r}) "
+                        f"name/aliases overlap {ratio:.0%} (<50%) in cited anchor {key}"
+                    )
+                elif status == "WARN":
+                    warnings.append(
+                        f"REVIEW_WARN: partial_mention_match: node:{nid} ({n.get('name')!r}) "
+                        f"matched {ratio:.0%} (50-75%) of tokens in cited anchor {key}"
+                    )
 
     # 3. Closed-world edges, zero self-loops, weight floor & provenance
     for idx, e in enumerate(edges, start=1):
@@ -1556,10 +1850,14 @@ def audit_kg(corpus: dict[str, Any], kg_raw: dict[str, Any], case_doc: dict[str,
             if not has_non_merge:
                 errors.append("missing_do_not_merge_alignment_decision: multi-paper alignment_decisions must document explicit do_not_merge / condition-difference decision(s).")
 
-    # 5. Executed queries check (>= 3)
+    # 5. Structured numeric conflicts and genuinely shaped executed queries
+    conflict_errors, conflict_warnings = audit_structured_numeric_conflicts(kg, edges, decisions)
+    errors.extend(conflict_errors)
+    warnings.extend(conflict_warnings)
     queries = kg.get("queries") or []
-    if len(queries) < 3:
-        errors.append(f"insufficient_queries: expected >=3 executed queries, found {len(queries)}")
+    query_errors, query_warnings = audit_executed_queries(corpus, queries)
+    errors.extend(query_errors)
+    warnings.extend(query_warnings)
 
     # 6. Case output_contract quick check (checks original root result.json as well as unwrapped KG)
     if case_doc:
@@ -1579,7 +1877,7 @@ def audit_kg(corpus: dict[str, Any], kg_raw: dict[str, Any], case_doc: dict[str,
 
 
 def run_self_test() -> int:
-    """Comprehensive V4 self-test: ingestion, direct result.json unwrapping, smart mention grounding,
+    """Comprehensive V5-red-candidate self-test: ingestion, direct result.json unwrapping, smart mention grounding,
     query --auto (>=4 real queries), ambiguous alias, DOI/PDF/self-loop adversarial catches & GraphML."""
     with tempfile.TemporaryDirectory() as tmp:
         tdir = Path(tmp)
@@ -1810,12 +2108,12 @@ def run_self_test() -> int:
     assert any("same_paper_duplicate_format_claimed_as_cross_paper" in e for e in rep_misc["errors"])
     assert any("missing_do_not_merge_alignment_decision" in e for e in rep_misc["errors"])
 
-    print("kg_engine.py V4 self-test PASSED (all 9 positive, auto-query, smart-mention & adversarial checks verified)")
+    print("kg_engine.py V5-red-candidate self-test PASSED (all 9 positive, auto-query, smart-mention & adversarial checks verified)")
     return 0
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="Literature Knowledge Graph engine V4 (Reading-15).")
+    ap = argparse.ArgumentParser(description="Literature Knowledge Graph engine V5-red-candidate (Reading-15).")
     sub = ap.add_subparsers(dest="cmd")
 
     p_in = sub.add_parser("ingest", help="Schema-adaptive multi-paper ingestor (JSON, JATS XML, MD/TXT fallback)")
@@ -1852,6 +2150,7 @@ def main() -> int:
         Path(args.out).parent.mkdir(parents=True, exist_ok=True)
         Path(args.out).write_text(json.dumps(res, ensure_ascii=False, indent=2), encoding="utf-8")
         print(f"Ingested {res['paper_count']} paper(s), {res['paragraph_count']} paragraphs ({res['locator_type']}).")
+        print(f"Independent papers: {res['independent_paper_count']}; shared review candidates for two-pass extraction: {res['cross_paper_shared_candidate_count']}.")
         return 0
     if args.cmd == "align":
         raw_kg = json.loads(Path(args.kg).read_text(encoding="utf-8-sig"))

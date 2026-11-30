@@ -1,4 +1,6 @@
-# Six-Pillar Rubric, 4 Deliverable Table Templates & Failure-Mode Reference Catalog (`writing-methods-experiments` V4)
+# Writing-09 V5：Six-Pillar Rubric, Four Deliverable Tables & Failure-Mode Reference Catalog
+
+> 本文件是合成写作模板，不是正式答案。所有示例数值都必须由当前真实材料替换；缺失时保留 `[MISSING: author_confirm]`。`variations[]` 用于多 run/seed/trial/fold/sweep 的合法差异，不能与同作用域冲突混淆。
 
 ## 1. Six Mandatory Reproducibility Pillars (Aligned with `audit`)
 
@@ -53,12 +55,12 @@
 
 ---
 
-## 3. Failure-Mode Before/After Reference Catalog (Baseline vs. Skill V4)
+## 3. Failure-Mode Before/After Reference Catalog (Initial Draft vs. V5 Audited Output)
 
-| # | Failure Mode | Baseline Draft (Before — Flawed) | Skill V4 Output (After — Auditable & Grounded) | Automated Catch Mechanism |
+| # | Failure Mode | Initial Draft (Before — Flawed) | V5 Output (After — Auditable & Grounded) | Automated Catch Mechanism |
 |---|---|---|---|---|
 | 1 | **Planned/Observed Drift Hidden** | *"We train with learning rate `1e-4` per `config.yaml`."* (Silently ignores `lr=3e-4` in `logs/run_01.log:1`.) | Reports observed `lr=3e-4` (`logs/run_01.log:1`), explicitly discloses drift from planned `1e-4` (`config.yaml:3`) in Table B, and opens blocking `Q1` in `author_clarification_questions[]`. | `extract`: `origin_stage` separation -> `planned_vs_observed_drift` |
-| 2 | **False Conflict on SI Equivalence** | Naive diff flags `timeout: 6 s` vs `timeout=6000 ms` as a contradiction, causing unnecessary edits or confusion. | Exact `fractions.Fraction` normalizes both to `6 s` (`equivalent_units_no_conflict`), unifies prose to `6 s` while noting logged `6000 ms` with zero false alarms. | `extract` & `audit`: exact `Fraction` SI equivalence |
+| 2 | **False Conflict on SI Equivalence** | Naive diff flags `timeout: 6 s` vs `timeout=6000 ms` as a contradiction, causing unnecessary edits or confusion. | Exact `fractions.Fraction` normalizes both to `6 s` (`equivalent_units_no_conflict`), unifies prose to `6 s` while noting logged `6000 ms` without treating this SI-equivalent pair as a conflict. | `extract` & `audit`: exact `Fraction` SI equivalence |
 | 3 | **Prose-vs-Table Self-Contradiction** | Table lists `batch_size = 64`, while Section 3.2 prose accidentally says *"using a batch size of 128"*. | Bidirectional parser catches `table_vs_prose_conflicts[]` on `batch_size` (`table=['64']` vs `prose='128'`, anchored to `facts=['64']`) and repairs prose to `64`. | `audit`: `table_vs_prose_conflicts[]` |
 | 4 | **Test-Set Data Leakage** | *"Hyperparameters and early stopping were tuned on the test set; normalization was computed on the full dataset before splitting."* | Flags `test_set_tuning_leakage` & `presplit_preprocessing_leakage` in `leakage_warnings[]`; restructures Step 1–3 pipeline to enforce train-only fitting and held-out test isolation (or discloses protocol violation honestly if present in source code). | `audit`: `leakage_warnings[]` |
 

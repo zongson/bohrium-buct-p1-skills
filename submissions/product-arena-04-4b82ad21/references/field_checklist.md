@@ -1,15 +1,12 @@
-# 边界现场核对卡 — Writing-08（三表脊梁、2 级严重度与安全写盘）
+# 交付前现场核对卡
 
-- **典型陷阱（虚构示意）**：
-  1. 相关工作退化为按年份逐篇摘抄，缺乏横向对比维度（假设、优势、具体局限），导致研究空白显得凭空冒出；
-  2. 末轮交付前因风格类提示（如某段含近似套话或未写特定 `boundary` 键名）触发过严 Fail-Closed，意外删除本已验核的 `/app/output/intro_and_related_work.md`；
-  3. 反复在 `evidence_traceability.json` 与 `result.json` 之间搬运重复字段，浪费上下文与工具轮次。
-- **脚本自动处理（`scripts/intro_rw_auditor.py` + `scripts/verify_contract.py`）**：
-  1. **跨格式矩阵构建（`build-matrix`）**：自适应解析 `.bib`/`.json`/`.jsonl`/`.csv`/`.md` 文献池，产出 `citation_registry` 白名单与 `taxonomy_skeleton` 聚类骨架。
-  2. **2 级严控审计（`audit`）+ Direct-on-Output**：可直接从 `--result /app/output/result.json` 读取 `gap_to_evidence`/`research_gaps`/`gaps`、`contributions`/`contribution_matrix`、`taxonomy_groups`/`related_work_matrix`（`--traceability` 可选）：
-     - **`HARD_ERROR`（阻断 `--final-out`，退出码 `1`）**：Gate 3 未注册引用、Gate 4 孤立空白、Gate 5 贡献失锚、Gate 6 占位符（`TODO`/`TBD`/`XXX`/`待补充`）、Gate 7 Harbor 契约失败。
-     - **`ADVISORY_WARN`（高亮提示润色，绝不删除干净正式稿，退出码 `0`）**：Gate 1 套话开头提示、Gate 2 流水账节奏提示、缺失显式 `boundary` 或过强断言提示、单组 >5 篇拆分建议。
-  3. **终审契约校验**：调用 `verify_contract.py /input/case.json /app/output/result.json` 复核最终 JSON。
-- **Agent 必须语义裁定**：
-  1. 严格围绕**三表证据脊梁**（多维相关工作对比矩阵 → 证据推导研究空白表 → 1-to-1 贡献-正文锚定表）展开正文论述；
-  2. 对仅支撑半句论断的引用拆句精确锚定，清晰区分“所引文献原文结论”与“作者归纳推导”，写明温度/体系/数据集/假设条件等真实适用边界。
+- [ ] 已读 `case.json`、原任务、实际作者材料和文献；没有从文件标签猜研究内容。
+- [ ] `prepare` 的对比草表确有文献逐行、字段转写和 `source_file#citekey` 定位；空字段未被脑补。
+- [ ] 直接编辑的是 `/app/output/result.json`，正文位于 `introduction_and_related_work`。
+- [ ] 背景、分组比较、证据推导 Gap、贡献锚点之间能相互追溯；缺材料用 `uncertainty` 而非伪造内容。
+- [ ] 审计只把客观错误当阻断项；所有文体/结构建议已由 Agent 语义复核，rc0 不等于自动照抄建议。
+- [ ] 引用与文献注册表逐个匹配，尤其检查 `O'Brien (2023)`、`张伟等（2024）`、`(Author, Year)`、`[@key]`、`\cite{key}` 和数字形式。
+- [ ] `TODO/TBD/XXX/FIXME/[insert/待补充` 等明确占位已清理；正常科研词汇没有被当作未完成占位。
+- [ ] 硬错误后确认旧终稿未被删，修复的是 `result.json` 后重审，而不是直接提交 `.review.md`。
+- [ ] 独立执行 `verify_contract.py`，检查 `passed: true`；人工查看其高级 schema 复核提示。
+- [ ] `status/sources/uncertainty/change_records` 反映真实完成范围，没有声称未执行的检索、完整 Agent 对照或榜单成绩。

@@ -1,69 +1,58 @@
-# Reading-14: Scientific Nanopublication Builder (`reading-nanopublication` v4.0)
+# Reading-14 V5：科学 Nanopublication 构建与双格式审计
 
-> **Harbor Skill Submission (`product-arena-09-0e8befd4`)** — Zero-dependency atomic claim validator, strict curator/author provenance isolator, hyphen/Greek-resilient quote grounder, 1-command fault-tolerant 4-named-graph RDF TriG & JSON-LD compiler, and TriG syntax/prefix auditor.
+从 `/app/output/result.json` 构建可独立判真的原子科学断言，绑定最小充分证据及位置，导出四命名图 TriG、JSON-LD 1.1 与干净 JSON。随附 Skill、两个脚本、词表/清单和合成示例均为可运行或可复用资源。
 
-## 1. Overview & V4 Upgrades
+## V5 功能
 
-| Inspiration Source | Engineering Pattern Adopted & Upgraded in v4.0 |
+| 方向 | V5 实现 |
 |---|---|
-| **`Nanopublication/nanopub-py`** | Canonical 4-named-graph topology (`Head`, `assertion`, `provenance` anchored on `:assertion`, `pubinfo` anchored on base NP URI), `hycl:Statement` claim modeling, and SHA-256 content-addressed Trusty-style hashes (`RA...`) — zero external runtime dependencies. |
-| **`retospect/precis-mcp`** | Strict provenance attribution hygiene (separating curator/agent `pav:createdBy` in `:pubinfo` from paper authors `dct:creator` and DOI `prov:wasDerivedFrom` in `:provenance`) and minimum-sufficient evidence quote grounding. |
-| **`fractastical/delphi`** | Controlled ontology predicate mapping (`ro:`, `biolink:`, `cito:`, `sio:`, `schema:`), 2-tier severity auditing, and fault-tolerant per-claim isolation (`rejected_claims[]`). |
+| 三步直出 | `result.json → export/build（隔离+双格式导出+双审计）→ verify_contract.py`，与 V4 同为 3 步；V3 文档为 5 步 |
+| 原子化和词表 | 原子 statement/SPO/条件/极性、受控谓词与证据层级；复合句只提示拆分、rc0；真实结构、谓词和证据类型错误逐条隔离 |
+| 接地 | 跨行连字符/希腊字母/上下标归一化 + 有序局部窗口；不采用“整篇 80% 词袋重合即可”的伪接地通道 |
+| 单条隔离 | malformed `assertion` 也不会在内容哈希阶段拖垮批次；其余有效断言继续 TriG/JSON-LD 导出 |
+| 角色和来源 | curator/author 严格隔离、带 `:` 的角色键也检测、字符串 `false` 不作豁免；目录来源排除生成物，避免自接地 |
+| 四图和确定性 | TriG 与 JSON-LD 均为每条四命名图；唯一同基址图 ID、非空图体、句点/前缀/转义/角色检查；时间戳仅来自输入或标 `not_reported` |
+| JSON-LD | 使用 JSON-LD 1.1 `@id + @graph` 命名图，导出时自动 `audit_jsonld` |
 
-## 2. Core v4.0 Capabilities
+## 安装和调用
 
-1. **Direct-on-Output 1-Command `export` (alias `build`)**: Reads claims directly from `/app/output/result.json` (or `/app/work/claims.json`) under `nanopublications`, `claims`, `assertions`, or nested `result`/`data`, and chains validation + fault-tolerant partial-isolation (`rejected_claims[]`) + 4-named-graph **TriG** generation + **JSON-LD 1.1** generation + automatic **`audit-trig`** syntax/prefix verification in ONE invocation.
-2. **Whitespace / Hyphenation / Linearized-Math Resilient Quote Grounding**: Automatically repairs PDF/JATS line-end hyphenation (`photo-\ncatalyst` → `photocatalyst`), normalizes Unicode dashes/quotes, Greek letters (`α↔alpha`, `β↔beta`, `μ↔mu`), subscripts/superscripts (`CO₂↔CO2`, `cm⁻²↔cm^-2`), and whitespace, with a `>= 80%` normalized token overlap fallback. Valid JATS/PDF quotes are never wrongly rejected, while fabricated quotes (`< 80%`) are cleanly isolated into `rejected_claims[]`. Also supports `--source` pointing to either a single file or the `/input` directory (handling `.json`, `.xml`, `.md`, `.txt`, `.pdf`).
-3. **2-Tier Severity Model**:
-   - **`WARNING` (never crashes export)**: `compound_assertion_warning`, missing optional `conditions`, duplicate semantic hash, polarity contradiction notice.
-   - **`ERROR` / Isolated into `rejected_claims[]`**: `curator_author_conflation`, `provenance_pubinfo_role_leak`, `uncontrolled_predicate`, `evidence_quote_grounding_failed`, missing core fields, or broken TriG syntax/prefixes.
-4. **Strict Curator vs Paper-Author Isolation**: Top-level `curator` / `created_by` goes exclusively into `:pubinfo` (`pav:createdBy`), strictly isolated from paper authors (`dct:creator`) and source DOI/ID (`prov:wasDerivedFrom` / `dct:source`) in `:provenance`.
-5. **Harbor Contract Gate (`verify_contract.py`)**: Recursively validates `/app/output/result.json` against `/input/case.json`'s `output_contract` and exact `case_id` value/type.
-
-## 3. Directory Structure
-
-```text
-product-arena-09-0e8befd4/
-├── SKILL.md                                  # Harbor Agent SOP (V4 ultra-clean 3-step direct workflow)
-├── README.md                                 # v4.0 architecture, upgrades & usage guide
-├── scripts/
-│   ├── nanopub_toolkit.py                    # V4 1-command export/build + validate + audit-trig engine
-│   └── verify_contract.py                    # Recursive Harbor output_contract verifier
-├── references/
-│   ├── field_checklist.md                    # High-signal edge-case checklist
-│   └── nanopub_schema_and_vocab.md           # 4-graph spec, ontology vocab & 2-tier severity rubric
-└── examples/
-    └── minimal_example.md                    # Synthetic V4 walkthrough (示例 — 非正式评测答案)
-```
-
-## 4. Quickstart & Independent Verification
-
-Requires Python 3.10+ standard library only (zero external pip installs; optional `rdflib` / PDF extractors auto-detected when available).
+Python 3.10+，无必需 pip 依赖。可选 PDF 解析器（fitz/pdfplumber/pypdf 或系统 pdftotext）和 rdflib 会按需探测，未安装不影响文本输入与内置审计。
 
 ```bash
-# Run built-in adversarial unit self-tests (zero bytecode pollution)
-python3 -B scripts/nanopub_toolkit.py --self-test
-python3 -B scripts/verify_contract.py --self-test
-
-# 1-command validate + partial-isolation + TriG & JSON-LD export + audit-trig directly on result.json
 python3 -B scripts/nanopub_toolkit.py export \
-  --input /app/output/result.json \
-  --source /input \
-  --case /input/case.json \
+  --input /app/output/result.json --source /input --case /input/case.json \
   --out-trig /app/output/nanopubs.trig \
   --out-jsonld /app/output/nanopubs.jsonld \
   --out-json /app/output/nanopubs.json \
   --out-rejected /app/work/rejected_claims.json \
   --report /app/work/export_report.json
-
-# Final Harbor contract gate
 python3 -B scripts/verify_contract.py /input/case.json /app/output/result.json
 ```
 
-## 5. Metadata
+`build` 是等价别名。退出语义详见 `SKILL.md`：有效部分批次允许 rc0 + partial；无有效项、全局结构/来源问题或 TriG/JSON-LD 审计失败 rc1。
 
-- **Skill Name**: `reading-nanopublication`
-- **Challenge ID**: `product-arena-09-0e8befd4` (阅读14｜Nanopublication)
-- **Version**: `4.0.0`
-- **Runtime Dependencies**: Python 3 standard library (`json`, `re`, `hashlib`, `base64`, `datetime`, `argparse`, `pathlib`)
-- **Compatibility**: Offline / pinned Harbor DeepSeek Harness containers
+## 目录
+
+- `SKILL.md`
+- `scripts/nanopub_toolkit.py`
+- `scripts/verify_contract.py`
+- `references/field_checklist.md`
+- `references/nanopub_schema_and_vocab.md`
+- `examples/minimal_example.md`
+
+## 限制与复用
+
+字面接地和结构审计不能替代语义蕴含、作者身份或科学结论的人工判定；OCR、纯图片表格、扫描 PDF 无文本层和严重排版错位仍可能导致无法核验。有序局部容错不是任意改写或跨段拼接许可。
+
+复用时直接维护原契约要求的 `result.json`，保留 `case_id`、独立 curator、来源、状态、不确定性和修改记录。单条错误查看 `rejected_claims.json` 后定点修复；不要删除有效断言、伪造时间戳或用导出物充当来源。`export/build` 与契约终检均成功只表示已执行确定性与结构检查，不构成科学质量或正式成绩宣称。
+
+## 验证
+
+在 Skill 根目录可运行内置自测：
+
+```bash
+python3 -B scripts/nanopub_toolkit.py --self-test
+python3 -B scripts/verify_contract.py --self-test
+```
+
+自测与合成示例只说明接口和确定性规则，不是正式案例答案或平台分数证据。

@@ -1,28 +1,21 @@
 #!/usr/bin/env python3
-"""Zero-dependency V4 Nanopublication validator, 1-command fault-tolerant exporter & TriG auditor (Reading-14).
+"""Zero-dependency V5-red Nanopublication validator/exporter/auditor (Reading-14).
 
-V4 Capabilities:
-  1. Direct-on-Output Flexible Claim Loading: reads claims directly from /app/output/result.json OR
-     /app/work/claims.json under `nanopublications`, `claims`, `assertions`, `items`, or nested `result`/`data`.
-  2. Whitespace / Hyphenation / Linearized-Math Resilient Quote Grounding: repairs line-end hyphenation
-     (`photo-\ncatalyst` -> `photocatalyst`), normalizes Unicode dashes/quotes, Greek letters (`α`↔`alpha`,
-     `β`↔`beta`, `μ`↔`mu`), subscripts/superscripts (`CO₂`↔`CO2`, `cm⁻²`↔`cm^-2`), and whitespace, with
-     >=80% normalized token overlap fallback so valid JATS/PDF quotes are never wrongly rejected while truly
-     fabricated quotes (<80%) are cleanly isolated into `rejected_claims[]`.
-  3. 2-Tier Severity Model:
-     - WARNING (never crashes export): `compound_assertion_warning`, missing optional `conditions`,
-       duplicate semantic hash, polarity conflict notice.
-     - ERROR / Isolated into `rejected_claims[]`: `curator_author_conflation`, `provenance_pubinfo_role_leak`,
-       `uncontrolled_predicate`, `evidence_quote_grounding_failed`, missing core fields, broken TriG syntax.
-  4. 1-Command `export` Pipeline: combines validation + fault-tolerant partial-isolation (`rejected_claims[]`)
-     + canonical 4-named-graph TriG compilation + JSON-LD 1.1 compilation + automatic `audit-trig` syntax/prefix
-     verification in one invocation.
+Direct ``result.json -> export/build -> audit`` workflow with per-claim isolation.
+Unlike V4, quote grounding requires an exact normalized passage or a local ordered
+window; global bag-of-words overlap is never sufficient. Source discovery excludes
+generated artifacts, publication timestamps are deterministic/input-derived, and
+both TriG and JSON-LD carry four distinct, role-checked named graphs per claim.
+Compound/optional-field findings are warnings; malformed structure, role leakage,
+and unavailable/ungrounded evidence are errors. Export returns 0 for an honestly
+partial batch with at least one valid claim, and 1 for global failure/no valid claims.
 """
 
 from __future__ import annotations
 
 import argparse
 import base64
+import difflib
 import hashlib
 import json
 import re
@@ -157,7 +150,15 @@ SCIENTIFIC_CHAR_MAP: dict[str, str] = {
 }
 _SCI_CHAR_RE = re.compile("|".join(re.escape(k) for k in SCIENTIFIC_CHAR_MAP))
 _LINE_HYPHEN_RE = re.compile(r"([A-Za-z])-\s*[\r\n]+\s*([A-Za-z])")
-_SKIP_DIR_FILES = {"case.json", "task.md", "result.json", "readme.md", "skill.md"}
+# Never ground a claim against prompts, prior answers, exports, or audit reports.
+# These generated artifacts can otherwise make an unsupported quote self-grounding.
+_SKIP_DIR_FILES = {
+    "case.json", "task.md", "result.json", "readme.md", "skill.md",
+    "claims.json", "nanopubs.json", "nanopubs.jsonld", "nanopubs.trig",
+    "rejected_claims.json", "validation_report.json", "export_report.json",
+    "trig_audit_report.json", "benchmark_results.json", "benchmark_summary.json",
+}
+GRAPH_ORDER = ("Head", "assertion", "provenance", "pubinfo")
 
 
 def norm_ws(s: str) -> str:
@@ -188,6 +189,49 @@ def extract_entity_label(val: Any) -> str:
     if isinstance(val, dict):
         return str(val.get("label") or val.get("name") or val.get("id") or "").strip()
     return str(val or "").strip()
+
+
+def valid_entity(val: Any) -> bool:
+    if isinstance(val, str):
+        return bool(val.strip())
+    if isinstance(val, dict):
+        chosen = val.get("label") or val.get("name") or val.get("id")
+        return isinstance(chosen, str) and bool(chosen.strip())
+    return False
+
+
+def normalize_author_names(raw_authors: Any) -> list[str]:
+    if isinstance(raw_authors, str):
+        raw_authors = [x.strip() for x in re.split(r"[;,]", raw_authors) if x.strip()]
+    if not isinstance(raw_authors, list):
+        return []
+    names: list[str] = []
+    for author in raw_authors:
+        if isinstance(author, dict):
+            candidate = author.get("name") or author.get("orcid") or author.get("id") or ""
+        else:
+            candidate = author
+        if isinstance(candidate, str) and candidate.strip():
+            names.append(candidate.strip())
+    return names
+
+
+def canonical_created_at(*values: Any) -> str | None:
+    """Return an input-derived UTC timestamp; never inject the wall clock."""
+    raw = next((v.strip() for v in values if isinstance(v, str) and v.strip()), "")
+    if not raw or raw.lower() == "not_reported":
+        return None
+    try:
+        parsed = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    except ValueError as exc:
+        raise ValueError(f"invalid_publication_timestamp: {raw!r}") from exc
+    if parsed.tzinfo is None:
+        raise ValueError(f"invalid_publication_timestamp_timezone: {raw!r}")
+    return parsed.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def normalized_field_names(value: dict[str, Any]) -> set[str]:
+    return {re.sub(r"[^a-z0-9]", "", str(k).lower()) for k in value}
 
 
 def extract_claims_bundle(raw_doc: Any) -> tuple[dict[str, Any], list[Any]]:
@@ -249,12 +293,14 @@ def resolve_curator(doc: dict[str, Any], item: dict[str, Any], cli_curator: str 
 
 
 def content_hash(np_item: dict[str, Any]) -> str:
-    a = np_item.get("assertion") or {}
+    raw_assertion = np_item.get("assertion")
+    a = raw_assertion if isinstance(raw_assertion, dict) else {}
     cond = a.get("conditions", "")
     cond_str = "; ".join(str(x) for x in cond) if isinstance(cond, list) else str(cond)
     payload = "|".join([
+        norm_ws(str(a.get("statement", ""))),
         norm_ws(extract_entity_label(a.get("subject"))),
-        norm_ws(str(a.get("predicate", ""))),
+        norm_ws(resolve_predicate_curie(str(a.get("predicate", ""))) or str(a.get("predicate", ""))),
         norm_ws(extract_entity_label(a.get("object"))),
         norm_ws(str(a.get("polarity", "positive"))),
         norm_ws(cond_str),
@@ -265,12 +311,10 @@ def content_hash(np_item: dict[str, Any]) -> str:
 
 
 def ttl_escape(val: str) -> str:
-    return (
-        val.replace("\\", "\\\\")
-        .replace('"', '\\"')
-        .replace("\r", "")
-        .replace("\n", "\\n")
-    )
+    """Escape every Turtle short-string control character deterministically."""
+    short = {"\\": "\\\\", '"': '\\"', "\n": "\\n", "\r": "\\r",
+             "\t": "\\t", "\b": "\\b", "\f": "\\f"}
+    return "".join(short.get(ch, ch if ord(ch) >= 0x20 and ord(ch) != 0x7F else f"\\u{ord(ch):04X}") for ch in str(val))
 
 
 def format_rdf_term(val: str) -> str:
@@ -341,27 +385,40 @@ def _read_single_source(p: Path) -> str:
 
 
 def load_source_text(path_str: str | None) -> str | None:
+    """Load real source material; never silently disable a requested grounding check."""
     if not path_str:
         return None
     p = Path(path_str)
     if not p.exists():
-        return None
+        raise ValueError(f"source_path_not_found: {p}")
+    if p.is_file() and p.name.lower() in _SKIP_DIR_FILES:
+        raise ValueError(f"source_artifact_pollution: refusing generated/non-source file {p.name}")
     if p.is_dir():
         chunks: list[str] = []
+        accepted: list[str] = []  # deterministic inventory retained for debugging only
         for f in sorted(p.rglob("*")):
-            if f.is_file() and f.name.lower() not in _SKIP_DIR_FILES and f.suffix.lower() in {".txt", ".md", ".json", ".xml", ".pdf"}:
+            if not f.is_file() or f.name.lower() in _SKIP_DIR_FILES:
+                continue
+            if any(part.lower() in {"__pycache__", ".git", "output"} for part in f.parts):
+                continue
+            if f.suffix.lower() in {".txt", ".md", ".json", ".xml", ".pdf"}:
                 txt = _read_single_source(f)
-                if txt:
+                if txt.strip():
                     chunks.append(txt)
+                    accepted.append(str(f.relative_to(p)))
+        if not chunks:
+            raise ValueError(f"source_no_eligible_material: {p}")
         return "\n\n".join(chunks)
     return _read_single_source(p)
 
 
 def quote_grounds(quote: str, source_text: str) -> bool:
-    """Whitespace, line-end hyphenation, Greek & linearized-math resilient quote grounding.
+    """Ground in a passage, not in the source-wide bag of words.
 
-    Returns True if normalized quote is a substring of normalized source text OR has >= 80%
-    normalized token overlap; returns False for truly fabricated quotes (< 80%).
+    Exact normalized text is preferred. For small OCR/JATS token changes, compare
+    only bounded windows anchored by a rare token. At least 90% of quote tokens
+    must match *in order*, and every numeric/negation token must survive. Merely
+    rearranging words already present elsewhere in a paper therefore cannot pass.
     """
     nq = normalize_quote_text(quote)
     ns = normalize_quote_text(source_text)
@@ -369,29 +426,47 @@ def quote_grounds(quote: str, source_text: str) -> bool:
         return False
     if nq in ns:
         return True
-
-    # Punctuation/hyphen-spaced exact substring check (handles "mu mol" vs "mumol", "cm-2" vs "cm -2")
     nq_sp = re.sub(r"[^a-z0-9\u4e00-\u9fff]+", " ", nq).strip()
     ns_sp = re.sub(r"[^a-z0-9\u4e00-\u9fff]+", " ", ns).strip()
     if nq_sp and nq_sp in ns_sp:
         return True
-
-    nq_compact = re.sub(r"\s+", "", nq_sp)
-    ns_compact = re.sub(r"\s+", "", ns_sp)
-    if len(nq_compact) >= 12 and nq_compact in ns_compact:
+    # Compact matching addresses glued Greek/unit tokens without allowing reordering.
+    if len(nq_sp) >= 12 and nq_sp.replace(" ", "") in ns_sp.replace(" ", ""):
         return True
 
-    # Fallback: >= 80% normalized token overlap
-    qt = set(re.findall(r"[a-z0-9]+|[\u4e00-\u9fff]", nq_sp))
-    st = set(re.findall(r"[a-z0-9]+|[\u4e00-\u9fff]", ns_sp))
-    if not qt:
+    qt = re.findall(r"[a-z0-9]+|[\u4e00-\u9fff]", nq_sp)
+    st = re.findall(r"[a-z0-9]+|[\u4e00-\u9fff]", ns_sp)
+    if len(qt) < 4 or not st:
         return False
-    # Also handle glued Greek-unit tokens like "mumol" vs "mu" + "mol"
-    matched = 0
-    for tok in qt:
-        if tok in st or (len(tok) >= 4 and tok in ns_compact):
-            matched += 1
-    return (matched / len(qt)) >= 0.80
+    counts: dict[str, int] = {}
+    for tok in st:
+        counts[tok] = counts.get(tok, 0) + 1
+    anchor_index = min(range(len(qt)), key=lambda i: (counts.get(qt[i], 0), i))
+    anchor = qt[anchor_index]
+    positions = [i for i, tok in enumerate(st) if tok == anchor]
+    if not positions:
+        return False
+    critical = {tok for tok in qt if re.fullmatch(r"[+-]?\d+(?:\.\d+)?", tok) or tok in {"no", "not", "never", "neither"}}
+    seen_windows: set[tuple[int, int]] = set()
+    for pos in positions:
+        for shift in (-1, 0, 1):
+            start = pos - anchor_index + shift
+            for width in range(max(1, len(qt) - 1), len(qt) + 2):
+                end = start + width
+                if start < 0 or end > len(st) or (start, end) in seen_windows:
+                    continue
+                seen_windows.add((start, end))
+                window = st[start:end]
+                matcher = difflib.SequenceMatcher(None, qt, window, autojunk=False)
+                blocks = matcher.get_matching_blocks()
+                matched = sum(block.size for block in blocks)
+                if matched / len(qt) < 0.90 or matcher.ratio() < 0.90:
+                    continue
+                matched_q = {j for block in blocks for j in range(block.a, block.a + block.size)}
+                if any(tok not in {qt[j] for j in matched_q} for tok in critical):
+                    continue
+                return True
+    return False
 
 
 def detect_compound_assertion(stmt: str) -> list[str]:
@@ -425,17 +500,21 @@ def evaluate_claim(
     item_errors: list[str] = []
     item_warnings: list[str] = []
 
-    stmt = str(a.get("statement", "")).strip()
+    for container_name, original, normalized in (("assertion", np_item.get("assertion"), a), ("evidence", np_item.get("evidence"), ev), ("provenance", np_item.get("provenance"), prov), ("pubinfo", np_item.get("pubinfo"), pub)):
+        if original is not None and not isinstance(original, dict):
+            item_errors.append(f"{nid}: malformed_{container_name}_object (expected JSON object).")
+
+    stmt = a.get("statement", "").strip() if isinstance(a.get("statement", ""), str) else ""
     subj = extract_entity_label(a.get("subject"))
-    raw_pred = str(a.get("predicate", "")).strip()
+    raw_pred = a.get("predicate", "").strip() if isinstance(a.get("predicate", ""), str) else ""
     pred_curie = resolve_predicate_curie(raw_pred)
     obj = extract_entity_label(a.get("object"))
     pol = str(a.get("polarity", "positive")).strip().lower()
     conditions = a.get("conditions")
 
     # 1. Core assertion completeness & controlled ontology predicate (ERROR)
-    if not stmt or not subj or not obj:
-        item_errors.append(f"{nid}: missing assertion statement, subject, or object.")
+    if not isinstance(a.get("statement"), str) or not valid_entity(a.get("subject")) or not valid_entity(a.get("object")):
+        item_errors.append(f"{nid}: missing_or_malformed_assertion statement, subject, or object.")
     if pred_curie is None:
         item_errors.append(
             f"{nid}: uncontrolled_predicate {raw_pred!r} (must use controlled vocabulary or ro:/biolink:/cito:/sio:/schema: CURIE)."
@@ -450,28 +529,34 @@ def evaluate_claim(
             f"{nid}: compound_assertion_warning ({', '.join(comp_reasons)}): consider splitting into separate atomic triples."
         )
 
-    # 3. Optional/recommended conditions qualifier check (WARNING)
-    if conditions is None or (isinstance(conditions, str) and not conditions.strip()) or (
-        isinstance(conditions, list) and len([c for c in conditions if str(c).strip()]) == 0
+    # 3. Conditions are recommended, but a malformed container is a structural error.
+    if conditions is not None and not isinstance(conditions, (str, list)):
+        item_errors.append(f"{nid}: malformed_conditions (expected string or array of strings).")
+    elif isinstance(conditions, list) and any(not isinstance(c, str) for c in conditions):
+        item_errors.append(f"{nid}: malformed_conditions (every array item must be a string).")
+    elif conditions is None or (isinstance(conditions, str) and not conditions.strip()) or (
+        isinstance(conditions, list) and len([c for c in conditions if c.strip()]) == 0
     ):
         item_warnings.append(f"{nid}: missing assertion.conditions qualifiers (use ['unspecified_in_source'] if absent in paper).")
 
-    # 4. Evidence type, resilient verbatim quote grounding & locator (ERROR)
-    ev_type = str(ev.get("evidence_type", "")).strip()
+    # 4. Evidence type, passage-local verbatim grounding & locator (ERROR)
+    ev_type = ev.get("evidence_type", "").strip() if isinstance(ev.get("evidence_type", ""), str) else ""
     ev_tier = EVIDENCE_TYPE_TO_TIER.get(ev_type)
-    quote = str(ev.get("quote", "")).strip()
+    quote = ev.get("quote", "").strip() if isinstance(ev.get("quote", ""), str) else ""
     locator = ev.get("locator")
 
     if ev_tier is None:
         item_errors.append(
             f"{nid}: invalid evidence_type {ev_type!r} (expected direct_evidence|inferred_from_data|cited_background or granular sub-type)."
         )
-    if not quote:
-        item_errors.append(f"{nid}: missing verbatim evidence quote.")
+    if not isinstance(ev.get("quote"), str) or not quote:
+        item_errors.append(f"{nid}: missing_or_malformed_verbatim_evidence_quote.")
     elif source_text is not None and not quote_grounds(quote, source_text):
-        item_errors.append(f"{nid}: evidence_quote_grounding_failed (quote < 80% normalized overlap with source text).")
-    if not locator:
-        item_errors.append(f"{nid}: missing evidence locator (page/section/paragraph/table/figure).")
+        item_errors.append(f"{nid}: evidence_quote_grounding_failed (no exact normalized passage or ordered local match).")
+    if not isinstance(locator, (str, dict)) or not locator:
+        item_errors.append(f"{nid}: missing_or_malformed_evidence_locator (expected non-empty string/object).")
+    elif isinstance(locator, str) and not locator.strip():
+        item_errors.append(f"{nid}: empty_evidence_locator.")
 
     # 5. Provenance completeness (ERROR)
     ids_obj = prov.get("identifiers") if isinstance(prov.get("identifiers"), dict) else {}
@@ -491,15 +576,11 @@ def evaluate_claim(
     if not has_paper_id:
         item_errors.append(f"{nid}: provenance missing paper identifier (doi/paper_id/source_title/identifiers).")
 
-    # 6. Strict Curator vs Paper-Author Isolation (ERROR)
+    # 6. Strict Curator vs Paper-Author Isolation (ERROR). The string "false" is not True.
     curator = resolve_curator(doc, np_item, cli_curator=cli_curator)
-    self_curated = bool(doc.get("self_curated_by_author") or np_item.get("self_curated_by_author") or pub.get("self_curated_by_author"))
-
-    raw_authors = prov.get("authors") or doc.get("paper_authors") or []
-    if isinstance(raw_authors, str):
-        raw_authors = [x.strip() for x in re.split(r"[;,]", raw_authors) if x.strip()]
-    norm_authors = {norm_person(str(au)) for au in raw_authors if str(au).strip() and str(au).strip().lower() != "not_reported"}
-
+    self_curated = any(v is True for v in (doc.get("self_curated_by_author"), np_item.get("self_curated_by_author"), pub.get("self_curated_by_author")))
+    raw_authors = normalize_author_names(prov.get("authors") or doc.get("paper_authors") or [])
+    norm_authors = {norm_person(au) for au in raw_authors if au.lower() != "not_reported"}
     if not self_curated and curator != DEFAULT_CURATOR:
         nc = norm_person(curator)
         if nc and nc in norm_authors:
@@ -508,16 +589,20 @@ def evaluate_claim(
                 f"pubinfo pav:createdBy must identify the curator/agent, strictly isolated from paper authors."
             )
 
-    leaked_in_prov = set(prov.keys()) & {"curator", "created_by", "pav_created_by"}
+    leaked_in_prov = normalized_field_names(prov) & {"curator", "createdby", "pavcreatedby", "publicationinfo"}
     if leaked_in_prov:
         item_errors.append(
             f"{nid}: provenance_pubinfo_role_leak — curator key(s) {sorted(leaked_in_prov)} found inside provenance; move to top-level curator or pubinfo.created_by."
         )
-    leaked_in_pub = set(pub.keys()) & {"paper_authors", "authors", "wasDerivedFrom", "paper_doi"}
+    leaked_in_pub = normalized_field_names(pub) & {"paperauthors", "authors", "dctcreator", "wasderivedfrom", "provwasderivedfrom", "paperdoi", "doi", "dctsource", "sourcetitle", "evidencequote"}
     if leaked_in_pub:
         item_errors.append(
             f"{nid}: provenance_pubinfo_role_leak — paper-source key(s) {sorted(leaked_in_pub)} found inside pubinfo; move to provenance."
         )
+    try:
+        canonical_created_at(pub.get("created_at"), doc.get("created_at"))
+    except ValueError as exc:
+        item_errors.append(f"{nid}: {exc}")
 
     meta = {
         "id": nid,
@@ -595,9 +680,17 @@ def validate_nanopubs(
 
     if case_doc:
         oc = case_doc.get("output_contract")
-        reqs = oc.get("required_fields", []) if isinstance(oc, dict) else []
         root_check = raw_doc if isinstance(raw_doc, dict) else doc
-        for rf in reqs:
+        if "case_id" not in root_check or root_check.get("case_id") != case_doc.get("case_id") or type(root_check.get("case_id")) is not type(case_doc.get("case_id")):
+            global_errors.append("case_id exact value/type mismatch.")
+        reqs: list[str] = []
+        if isinstance(oc, dict):
+            if isinstance(oc.get("required_fields"), list):
+                reqs.extend(str(x) for x in oc["required_fields"])
+            schema = oc.get("result_json") if isinstance(oc.get("result_json"), dict) else (oc.get("schema") if isinstance(oc.get("schema"), dict) else oc)
+            if isinstance(schema.get("required"), list):
+                reqs.extend(str(x) for x in schema["required"])
+        for rf in dict.fromkeys(reqs):
             if rf not in root_check and rf not in doc:
                 global_errors.append(f"Missing output_contract field: {rf}")
 
@@ -616,6 +709,7 @@ def validate_nanopubs(
         "valid_count": len(valid_claims),
         "rejected_count": len(rejected_claims),
         "error_count": len(all_errors),
+        "global_errors": global_errors,
         "warning_count": len(warnings),
         "errors": all_errors,
         "warnings": warnings,
@@ -632,7 +726,6 @@ def compile_trig(
     cli_curator: str | None = None,
 ) -> str:
     """Emit canonical 4-named-graph RDF TriG matching nanopub-py's Head/assertion/provenance/pubinfo order."""
-    now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     root_doc = doc or {}
     blocks = [f"@prefix {pfx}: <{iri}> ." for pfx, iri in TRIG_PREFIXES.items()]
     blocks.append("")
@@ -673,14 +766,13 @@ def compile_trig(
             derived_term = format_rdf_term(fallback_src)
 
         source_title = str(prov.get("source_title") or prov.get("title") or prov.get("paper_id") or "not_reported")
-        authors = prov.get("authors") or []
-        if isinstance(authors, str):
-            authors = [authors]
-        author_lits = " , ".join(f'"{ttl_escape(str(au))}"' for au in authors if str(au).strip()) or '"not_reported"'
+        authors = normalize_author_names(prov.get("authors") or [])
+        author_lits = " , ".join(f'"{ttl_escape(au)}"' for au in authors) or '"not_reported"'
         loc_str = json.dumps(ev.get("locator", {}), ensure_ascii=False)
 
         curator = item.get("_resolved_curator") or resolve_curator(root_doc, item, cli_curator=cli_curator)
-        created_at = str(pub.get("created_at") or now)
+        created_at = canonical_created_at(pub.get("created_at"), root_doc.get("created_at"))
+        created_triple = f'  <{base}> dct:created "{created_at}"^^xsd:dateTime ;' if created_at else f'  <{base}> sci:creationTimeStatus "not_reported" ;'
 
         blocks.extend([
             f"# --- Nanopublication {idx}: {item.get('id') or item.get('nanopub_id') or item.get('claim_id') or ch} ---",
@@ -709,7 +801,7 @@ def compile_trig(
             f'    sci:evidenceLocator "{ttl_escape(loc_str)}" .',
             "}",
             f"<{base}pubinfo> {{",
-            f'  <{base}> dct:created "{ttl_escape(created_at)}"^^xsd:dateTime ;',
+            created_triple,
             f"    pav:createdBy {format_rdf_term(curator)} ;",
             f'    npx:hasContentHash "{ch}" .',
             "}",
@@ -723,41 +815,77 @@ def compile_jsonld(
     doc: dict[str, Any] | None = None,
     cli_curator: str | None = None,
 ) -> dict[str, Any]:
-    """Compile validated Nanopublications into JSON-LD 1.1 preserving curator/provenance isolation."""
+    """Compile actual JSON-LD 1.1 named graphs, not a flattened per-claim proxy."""
     root_doc = doc or {}
-    now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    graph = []
+    named_graphs: list[dict[str, Any]] = []
     for item in nps:
         ch = item.get("_content_hash") or content_hash(item)
+        base = f"https://w3id.org/np/{ch}#"
         curator = item.get("_resolved_curator") or resolve_curator(root_doc, item, cli_curator=cli_curator)
         a = dict(item.get("assertion") or {})
-        raw_pred = str(a.get("predicate", ""))
-        a["predicate_curie"] = item.get("_resolved_predicate_curie") or resolve_predicate_curie(raw_pred) or "biolink:related_to"
+        pred = item.get("_resolved_predicate_curie") or resolve_predicate_curie(str(a.get("predicate", ""))) or "biolink:related_to"
         ev = dict(item.get("evidence") or {})
         ev["evidence_tier"] = item.get("_resolved_evidence_tier") or EVIDENCE_TYPE_TO_TIER.get(str(ev.get("evidence_type", "")), "direct_evidence")
         prov = dict(item.get("provenance") or {})
         pub_in = item.get("pubinfo") if isinstance(item.get("pubinfo"), dict) else {}
+        created_at = canonical_created_at(pub_in.get("created_at"), root_doc.get("created_at"))
+        head = {"@id": base, "@type": "np:Nanopublication", "np:hasAssertion": {"@id": base + "assertion"}, "np:hasProvenance": {"@id": base + "provenance"}, "np:hasPublicationInfo": {"@id": base + "pubinfo"}}
+        assertion_nodes = [
+            {"@id": base + "claim", "@type": "hycl:Statement", "rdfs:label": a.get("statement", ""), "sci:polarity": a.get("polarity", "positive"), "sci:conditions": a.get("conditions") or ["unspecified_in_source"]},
+            {"@id": base + "subject", "rdfs:label": extract_entity_label(a.get("subject")), pred: {"@id": base + "object"}},
+            {"@id": base + "object", "rdfs:label": extract_entity_label(a.get("object"))},
+        ]
+        prov_node = {"@id": base + "assertion", "prov:wasDerivedFrom": prov.get("doi") or (prov.get("identifiers") or {}).get("doi") or prov.get("paper_id") or prov.get("source_title") or "not_reported", "dct:source": prov.get("source_title") or prov.get("title") or prov.get("paper_id") or "not_reported", "dct:creator": normalize_author_names(prov.get("authors")) or ["not_reported"], "evidence": ev}
+        pub_node: dict[str, Any] = {"@id": base, "pav:createdBy": curator, "npx:hasContentHash": ch}
+        if created_at:
+            pub_node["dct:created"] = {"@type": "xsd:dateTime", "@value": created_at}
+        else:
+            pub_node["sci:creationTimeStatus"] = "not_reported"
+        for suffix, nodes in zip(GRAPH_ORDER, ([head], assertion_nodes, [prov_node], [pub_node])):
+            named_graphs.append({"@id": base + suffix, "@graph": nodes})
+    return {"@context": {"@version": 1.1, **TRIG_PREFIXES}, "@graph": named_graphs}
 
-        graph.append({
-            "@id": f"https://w3id.org/np/{ch}",
-            "@type": "np:Nanopublication",
-            "np:hasAssertion": a,
-            "np:hasProvenance": {
-                "prov:wasDerivedFrom": prov.get("doi") or (prov.get("identifiers") or {}).get("doi") or prov.get("paper_id") or prov.get("source_title") or "not_reported",
-                "dct:creator": prov.get("authors") or ["not_reported"],
-                "evidence": ev,
-                "provenance": prov,
-            },
-            "np:hasPublicationInfo": {
-                "pav:createdBy": curator,
-                "dct:created": pub_in.get("created_at") or now,
-                "npx:hasContentHash": ch,
-            },
-        })
-    return {
-        "@context": dict(TRIG_PREFIXES),
-        "@graph": graph,
-    }
+
+def audit_jsonld(doc: dict[str, Any]) -> dict[str, Any]:
+    """Check four distinct named graphs and role placement in JSON-LD output."""
+    errors: list[str] = []
+    graphs = doc.get("@graph") if isinstance(doc, dict) else None
+    if not isinstance(graphs, list) or not graphs:
+        return {"passed": False, "graph_count": 0, "nanopub_count": 0, "errors": ["JSON-LD @graph must be non-empty."]}
+    if len(graphs) % 4:
+        errors.append(f"JSON-LD named graph count {len(graphs)} is not a multiple of four.")
+    names = [g.get("@id") for g in graphs if isinstance(g, dict)]
+    if len(names) != len(graphs) or len(set(names)) != len(names):
+        errors.append("JSON-LD graph identifiers are missing or not pairwise distinct.")
+    for offset in range(0, len(graphs) - 3, 4):
+        group = graphs[offset:offset + 4]
+        if not all(isinstance(g, dict) and isinstance(g.get("@graph"), list) and g["@graph"] for g in group):
+            errors.append(f"JSON-LD NP block #{offset // 4 + 1}: empty/malformed named graph.")
+            continue
+        bases = []
+        for suffix, graph in zip(GRAPH_ORDER, group):
+            gid = str(graph.get("@id", ""))
+            if not gid.endswith("#" + suffix):
+                errors.append(f"JSON-LD NP block #{offset // 4 + 1}: expected #{suffix} graph, got {gid!r}.")
+            bases.append(gid.rsplit("#", 1)[0])
+        if len(set(bases)) != 1:
+            errors.append(f"JSON-LD NP block #{offset // 4 + 1}: graph base mismatch.")
+        h, a, p, u = [g["@graph"] for g in group]
+        if "np:hasAssertion" not in h[0] or "np:hasProvenance" not in h[0] or "np:hasPublicationInfo" not in h[0]:
+            errors.append(f"JSON-LD NP block #{offset // 4 + 1}: incomplete Head links.")
+        if not any(n.get("@type") == "hycl:Statement" for n in a if isinstance(n, dict)):
+            errors.append(f"JSON-LD NP block #{offset // 4 + 1}: missing hycl:Statement.")
+        if "prov:wasDerivedFrom" not in p[0] or "dct:creator" not in p[0] or "evidence" not in p[0]:
+            errors.append(f"JSON-LD NP block #{offset // 4 + 1}: incomplete source provenance.")
+        if "pav:createdBy" not in u[0] or "npx:hasContentHash" not in u[0]:
+            errors.append(f"JSON-LD NP block #{offset // 4 + 1}: incomplete pubinfo.")
+        for node in p:
+            if isinstance(node, dict) and normalized_field_names(node) & {"pavcreatedby", "curator", "createdby"}:
+                errors.append(f"JSON-LD NP block #{offset // 4 + 1}: curator predicate leaked into provenance.")
+        for node in u:
+            if isinstance(node, dict) and normalized_field_names(node) & {"dctcreator", "provwasderivedfrom", "dctsource", "evidence"}:
+                errors.append(f"JSON-LD NP block #{offset // 4 + 1}: source/author predicate leaked into pubinfo.")
+    return {"passed": not errors, "graph_count": len(graphs), "nanopub_count": len(graphs) // 4 if len(graphs) % 4 == 0 else 0, "error_count": len(errors), "errors": errors}
 
 
 def _strip_trig_comments_and_strings(trig_text: str) -> tuple[str, list[str]]:
@@ -791,8 +919,20 @@ def _strip_trig_comments_and_strings(trig_text: str) -> tuple[str, list[str]]:
                 while i < n:
                     c = trig_text[i]
                     if c == "\\":
-                        i += 2
+                        if i + 1 >= n:
+                            errors.append(f"line {line_no}: dangling backslash in string literal.")
+                            i += 1
+                            continue
+                        esc = trig_text[i + 1]
+                        if esc not in "tbnrf\"'\\uU":
+                            errors.append(f"line {line_no}: invalid string escape \\{esc}.")
+                        digits = 4 if esc == "u" else 8 if esc == "U" else 0
+                        if digits and not re.fullmatch(r"[0-9A-Fa-f]{%d}" % digits, trig_text[i + 2:i + 2 + digits]):
+                            errors.append(f"line {line_no}: malformed Unicode escape.")
+                        i += 2 + digits
                         continue
+                    if ord(c) < 0x20 and c != "\t":
+                        errors.append(f"line {line_no}: unescaped control character in string literal.")
                     if c == "\n":
                         errors.append(f"line {line_no}: unescaped raw newline inside string literal.")
                         line_no += 1
@@ -822,14 +962,11 @@ def _strip_trig_comments_and_strings(trig_text: str) -> tuple[str, list[str]]:
 
 
 def audit_trig(trig_text: str) -> dict[str, Any]:
-    """Deterministic TriG syntax, balanced braces, 4-named-graph invariant & prefix completeness auditor."""
+    """Audit lexical safety, graph identity/order/non-emptiness, prefixes and role placement."""
     masked, lex_errors = _strip_trig_comments_and_strings(trig_text)
     errors = list(lex_errors)
     warnings: list[str] = []
-
-    declared_prefixes: set[str] = set()
-    for m in re.finditer(r"@prefix\s+([A-Za-z_][A-Za-z0-9_\-]*):\s*<([^>]+)>\s*\.", masked):
-        declared_prefixes.add(m.group(1))
+    declared_prefixes = {m.group(1) for m in re.finditer(r"@prefix\s+([A-Za-z_][A-Za-z0-9_\-]*):\s*<([^>]+)>\s*\.", masked)}
 
     depth = 0
     graph_bodies: list[tuple[str, str]] = []
@@ -838,9 +975,11 @@ def audit_trig(trig_text: str) -> dict[str, Any]:
     for idx, ch in enumerate(masked):
         if ch == "{":
             if depth == 0:
-                prev_chunk = masked[max(0, idx - 200):idx].strip().splitlines()
+                prev_chunk = masked[max(0, idx - 300):idx].strip().splitlines()
                 cur_header = prev_chunk[-1].strip() if prev_chunk else ""
                 cur_start = idx + 1
+            else:
+                errors.append("Nested named-graph braces are not supported.")
             depth += 1
         elif ch == "}":
             depth -= 1
@@ -848,41 +987,57 @@ def audit_trig(trig_text: str) -> dict[str, Any]:
                 errors.append("Unbalanced braces: unexpected closing '}' in TriG.")
                 break
             if depth == 0 and cur_start != -1:
-                body = masked[cur_start:idx].strip()
-                graph_bodies.append((cur_header, body))
+                graph_bodies.append((cur_header, masked[cur_start:idx].strip()))
                 cur_start = -1
     if depth != 0:
         errors.append(f"Unbalanced braces: {depth} unclosed '{{' block(s) in TriG.")
-
     if not graph_bodies:
         errors.append("No named graph blocks found in TriG output.")
     else:
+        graph_ids: list[str] = []
         for hdr, body in graph_bodies:
+            match = re.fullmatch(r"(?:GRAPH\s+)?<([^>]+)>", hdr, flags=re.IGNORECASE)
+            graph_ids.append(match.group(1) if match else "")
+            if not match:
+                errors.append(f"Malformed named graph header {hdr!r}.")
             if not body:
                 errors.append(f"Empty named graph body for {hdr!r}.")
+            elif not body.endswith("."):
+                errors.append(f"Unterminated triple/graph body for {hdr!r}: final '.' is required.")
+        if len(set(graph_ids)) != len(graph_ids):
+            errors.append("Named graph IRIs must be pairwise distinct.")
         if len(graph_bodies) % 4 != 0:
-            errors.append(
-                f"Expected multiple of 4 named graphs (Head/assertion/provenance/pubinfo), found {len(graph_bodies)}."
-            )
+            errors.append(f"Expected multiple of 4 named graphs, found {len(graph_bodies)}.")
         for i in range(0, len(graph_bodies) - 3, 4):
-            h_hdr, h_body = graph_bodies[i]
-            a_hdr, a_body = graph_bodies[i + 1]
-            p_hdr, p_body = graph_bodies[i + 2]
-            u_hdr, u_body = graph_bodies[i + 3]
-            if "Head" not in h_hdr or "np:hasAssertion" not in h_body or "np:hasProvenance" not in h_body or "np:hasPublicationInfo" not in h_body:
-                errors.append(f"NP block #{i // 4 + 1}: Head graph missing required np:hasAssertion/hasProvenance/hasPublicationInfo links.")
-            if "assertion" not in a_hdr or "hycl:Statement" not in a_body:
-                errors.append(f"NP block #{i // 4 + 1}: assertion graph missing hycl:Statement.")
-            if "provenance" not in p_hdr or "prov:wasDerivedFrom" not in p_body:
-                errors.append(f"NP block #{i // 4 + 1}: provenance graph missing prov:wasDerivedFrom.")
-            if "pubinfo" not in u_hdr or "pav:createdBy" not in u_body:
-                errors.append(f"NP block #{i // 4 + 1}: pubinfo graph missing pav:createdBy.")
+            group = graph_bodies[i:i + 4]
+            bases: list[str] = []
+            for suffix, (hdr, _) in zip(GRAPH_ORDER, group):
+                match = re.fullmatch(r"(?:GRAPH\s+)?<([^>]+)>", hdr, flags=re.IGNORECASE)
+                gid = match.group(1) if match else ""
+                if not gid.endswith("#" + suffix):
+                    errors.append(f"NP block #{i // 4 + 1}: expected #{suffix} graph, got {gid!r}.")
+                bases.append(gid.rsplit("#", 1)[0])
+            if len(set(bases)) != 1:
+                errors.append(f"NP block #{i // 4 + 1}: named-graph base mismatch.")
+            h_body, a_body, p_body, u_body = [body for _, body in group]
+            if any(link not in h_body for link in ("np:Nanopublication", "np:hasAssertion", "np:hasProvenance", "np:hasPublicationInfo")):
+                errors.append(f"NP block #{i // 4 + 1}: Head graph missing type/links.")
+            if "hycl:Statement" not in a_body or "rdfs:label" not in a_body:
+                errors.append(f"NP block #{i // 4 + 1}: assertion graph missing atomic statement content.")
+            if any(term not in p_body for term in ("prov:wasDerivedFrom", "dct:creator", "sci:evidenceQuote", "sci:evidenceLocator")):
+                errors.append(f"NP block #{i // 4 + 1}: incomplete paper provenance/evidence.")
+            if "pav:createdBy" not in u_body or "npx:hasContentHash" not in u_body:
+                errors.append(f"NP block #{i // 4 + 1}: incomplete curator pubinfo.")
+            if "pav:createdBy" in p_body:
+                errors.append(f"NP block #{i // 4 + 1}: provenance_pubinfo_role_leak (pav:createdBy in provenance).")
+            if any(term in u_body for term in ("dct:creator", "prov:wasDerivedFrom", "dct:source", "sci:evidenceQuote")):
+                errors.append(f"NP block #{i // 4 + 1}: provenance_pubinfo_role_leak (paper source/author in pubinfo).")
+            if any(term in h_body for term in ("dct:creator", "pav:createdBy", "sci:evidenceQuote")):
+                errors.append(f"NP block #{i // 4 + 1}: role predicates leaked into Head.")
 
     body_only = re.sub(r"@prefix\s+[A-Za-z_][A-Za-z0-9_\-]*:\s*<[^>]+>\s*\.", "", masked)
     body_only = re.sub(r"<[^>]*>", " ", body_only)
-    used_prefixes: set[str] = set()
-    for m in re.finditer(r"(?<![A-Za-z0-9_.\-])([A-Za-z_][A-Za-z0-9_\-]*):([A-Za-z0-9_.\-]+)", body_only):
-        used_prefixes.add(m.group(1))
+    used_prefixes = {m.group(1) for m in re.finditer(r"(?<![A-Za-z0-9_.\-])([A-Za-z_][A-Za-z0-9_\-]*):([A-Za-z0-9_.\-]+)", body_only)}
     undeclared = sorted(used_prefixes - declared_prefixes)
     for pfx in undeclared:
         errors.append(f"undeclared_prefix: CURIE prefix '{pfx}:' used without @prefix declaration.")
@@ -890,7 +1045,6 @@ def audit_trig(trig_text: str) -> dict[str, Any]:
     rdflib_verified = False
     try:
         import rdflib  # type: ignore
-
         ds = rdflib.Dataset()
         ds.parse(data=trig_text, format="trig")
         rdflib_verified = True
@@ -898,18 +1052,13 @@ def audit_trig(trig_text: str) -> dict[str, Any]:
         pass
     except Exception as exc:
         errors.append(f"rdflib TriG parse error: {exc}")
-
     return {
-        "passed": len(errors) == 0,
-        "graph_count": len(graph_bodies),
+        "passed": not errors, "graph_count": len(graph_bodies),
         "nanopub_count": len(graph_bodies) // 4 if len(graph_bodies) % 4 == 0 else 0,
-        "declared_prefixes": sorted(declared_prefixes),
-        "used_prefixes": sorted(used_prefixes),
-        "undeclared_prefixes": undeclared,
-        "rdflib_verified": rdflib_verified,
-        "error_count": len(errors),
-        "errors": errors,
-        "warnings": warnings,
+        "graph_names": graph_ids if graph_bodies else [],
+        "declared_prefixes": sorted(declared_prefixes), "used_prefixes": sorted(used_prefixes),
+        "undeclared_prefixes": undeclared, "rdflib_verified": rdflib_verified,
+        "error_count": len(errors), "errors": errors, "warnings": warnings,
     }
 
 
@@ -918,154 +1067,64 @@ def strip_internal_fields(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 def run_self_test() -> int:
-    src = (
-        "In Table 2 (p. 5), the photo-\ncatalyst α-Fe₂O₃/NiFe–LDH decreases the OER overpotential to 210 mV "
-        "at 10 mA cm⁻² in 1 M KOH while yielding 4.8 μmol g⁻¹ h⁻¹ CO₂ reduction. "
-        "Under the same alkaline conditions, Fe-doping increases active site turnover frequency by 3.2-fold."
-    )
+    src = ("In Table 2, the photo-\ncatalyst α-Fe₂O₃/NiFe–LDH decreases the OER overpotential to 210 mV "
+           "at 10 mA cm⁻² in 1 M KOH. Fe-doping increases active site turnover frequency by 3.2-fold.")
+    def claim(nid: str, quote: str, statement: str = "α-Fe2O3/NiFe-LDH photocatalyst decreases OER overpotential to 210 mV.") -> dict[str, Any]:
+        return {"id": nid, "assertion": {"statement": statement, "subject": "α-Fe2O3/NiFe-LDH photocatalyst", "predicate": "decreases", "object": "OER overpotential", "polarity": "positive", "conditions": ["10 mA cm^-2", "1 M KOH"]}, "evidence": {"evidence_type": "direct_evidence", "quote": quote, "locator": {"page": 5, "table": "Table 2"}}, "provenance": {"doi": "10.1000/synthetic.demo", "title": "Synthetic fixture", "authors": ["Wei Zhang", "Li Chen"], "year": 2025}}
+    good = claim("good", "the photocatalyst alpha-Fe2O3/NiFe-LDH decreases the OER overpotential to 210 mV at 10 mA cm^-2 in 1 M KOH")
+    compound = claim("compound", "Fe-doping increases active site turnover frequency by 3.2-fold", "Fe-doping increases active site turnover frequency and decreases overpotential whereas bare Ni(OH)2 degrades.")
+    # This forged quote has 100% source-wide token overlap but is not a source passage.
+    forged = claim("forged", "210 mV KOH 1 M OER overpotential decreases NiFe-LDH photocatalyst")
+    doc = {"case_id": "self", "curator": "urn:agent:self", "created_at": "2026-01-02T03:04:05Z", "claims": [good, compound, forged]}
+    rep = validate_nanopubs(doc, src)
+    assert rep["valid_count"] == 2 and rep["rejected_count"] == 1 and rep["status"] == "partial", rep
+    assert any("compound_assertion_warning" in w for w in rep["warnings"])
+    valid = rep["_valid_claims"]
+    trig = compile_trig(valid, doc=rep["_doc"])
+    at = audit_trig(trig)
+    assert at["passed"] and at["graph_count"] == 8 and len(at["graph_names"]) == len(set(at["graph_names"])), at
+    assert trig == compile_trig(valid, doc=rep["_doc"]), "wall-clock timestamp broke determinism"
+    jld = compile_jsonld(valid, doc=rep["_doc"])
+    aj = audit_jsonld(jld)
+    assert aj["passed"] and aj["graph_count"] == 8 and aj["nanopub_count"] == 2, aj
+    assert jld["@graph"][2]["@id"].endswith("#provenance")
+    assert jld["@graph"][2]["@graph"][0]["dct:creator"] == ["Wei Zhang", "Li Chen"]
+    assert jld["@graph"][3]["@graph"][0]["pav:createdBy"] == "urn:agent:self"
 
-    # 1. Direct result.json loading (`claims` key) + hyphenation/Greek/linearized-math resilient quote grounding
-    #    + 2-tier severity (compound_assertion_warning stays valid!) + fabricated quote isolation into rejected_claims[]
-    result_style_doc = {
-        "case_id": "test-np-v4",
-        "curator": "urn:agent:harbor-v4-curator",
-        "claims": [
-            {
-                "id": "np_001",
-                "assertion": {
-                    "statement": "α-Fe2O3/NiFe-LDH photocatalyst decreases OER overpotential to 210 mV at 10 mA cm^-2 in 1 M KOH.",
-                    "subject": {"label": "alpha-Fe2O3/NiFe-LDH photocatalyst", "type": "catalyst"},
-                    "predicate": "decreases",
-                    "object": {"label": "OER overpotential", "type": "metric"},
-                    "polarity": "positive",
-                    "conditions": ["10 mA cm^-2", "1 M KOH"],
-                },
-                "evidence": {
-                    "evidence_type": "direct_evidence",
-                    # Line-end hyphenation repaired ("photocatalyst"), Greek normalized ("alpha", "mu"), subscripts/superscripts ("Fe2O3", "cm^-2", "CO2")!
-                    "quote": "the photocatalyst alpha-Fe2O3/NiFe-LDH decreases the OER overpotential to 210 mV at 10 mA cm^-2 in 1 M KOH while yielding 4.8 mu mol g^-1 h^-1 CO2 reduction",
-                    "locator": {"page": 5, "table": "Table 2"},
-                },
-                "provenance": {"doi": "10.1000/demo.2025", "title": "LDH Photocatalyst Study", "authors": ["Wei Zhang", "Li Chen"], "year": 2025},
-            },
-            {
-                "id": "np_002",
-                "assertion": {
-                    "statement": "Fe-doping increases active site turnover frequency by 3.2-fold and decreases overpotential whereas bare Ni(OH)2 degrades.",
-                    "subject": "Fe-doping",
-                    "predicate": "biolink:associated_with",
-                    "object": "active site turnover frequency",
-                    "polarity": "positive",
-                    "conditions": "1 M KOH",
-                },
-                "evidence": {
-                    "evidence_type": "inferred_from_data",
-                    "quote": "Fe-doping increases active site turnover frequency by 3.2-fold",
-                    "locator": {"page": 5, "section": "Results"},
-                },
-                "provenance": {"doi": "10.1000/demo.2025", "title": "LDH Photocatalyst Study", "authors": ["Wei Zhang", "Li Chen"], "year": 2025},
-            },
-            {
-                "id": "np_bad_quote",
-                "assertion": {
-                    "statement": "Platinum achieves 99.9% selectivity at 900 K.",
-                    "subject": "Platinum",
-                    "predicate": "has_property",
-                    "object": "99.9% selectivity",
-                    "polarity": "positive",
-                    "conditions": "900 K",
-                },
-                "evidence": {
-                    "evidence_type": "direct_evidence",
-                    "quote": "This completely fabricated quote does not exist anywhere in the source paper.",
-                    "locator": {"page": 9},
-                },
-                "provenance": {"doi": "10.1000/demo.2025", "authors": ["Wei Zhang"], "year": 2025},
-            },
-        ],
-    }
+    escaped = claim("escaped", "Fe-doping increases active site turnover frequency by 3.2-fold", 'Fe-doping "quoted" \\ path\t decreases overpotential\u0001.')
+    eref = validate_nanopubs({"curator": "urn:agent:self", "created_at": "2026-01-02T03:04:05Z", "claims": [escaped]}, src)
+    assert eref["valid_count"] == 1, eref
+    etrig = compile_trig(eref["_valid_claims"], doc=eref["_doc"])
+    assert audit_trig(etrig)["passed"]
 
-    rep = validate_nanopubs(result_style_doc, src)
-    assert rep["status"] == "partial" and rep["valid_count"] == 2 and rep["rejected_count"] == 1, rep
-    assert rep["rejected_claims"][0]["id"] == "np_bad_quote"
-    assert any("evidence_quote_grounding_failed" in r for r in rep["rejected_claims"][0]["reasons"])
-    assert any("compound_assertion_warning" in w for w in rep["warnings"]), rep["warnings"]
+    conflated = dict(doc)
+    conflated.update({"curator": "Wei Zhang", "self_curated_by_author": "false", "claims": [dict(good, provenance=dict(good["provenance"], curator="leak"))]})
+    conf = validate_nanopubs(conflated, src)
+    joined = " ".join(conf["errors"])
+    assert conf["valid_count"] == 0 and "curator_author_conflation" in joined and "provenance_pubinfo_role_leak" in joined, conf
+    malformed = dict(doc, claims=[dict(good, assertion=[]), {"atomic": "not-a-nanopublication"}])
+    mrep = validate_nanopubs(malformed, src)
+    assert mrep["valid_count"] == 0 and mrep["rejected_count"] == 2, mrep
 
-    # Also verify `assertions` wrapper key loads directly
-    assertions_style_doc = {"case_id": "test-assertions-key", "curator": "urn:agent:harbor-v4-curator", "assertions": [result_style_doc["claims"][0]]}
-    rep_a = validate_nanopubs(assertions_style_doc, src)
-    assert rep_a["passed"] and rep_a["valid_count"] == 1, rep_a
-
-    # 2. 4-named-graph TriG + JSON-LD compilation verifying strict curator vs paper-author isolation
-    valid_claims = rep["_valid_claims"]
-    trig = compile_trig(valid_claims, doc=rep["_doc"])
-    trig_rep = audit_trig(trig)
-    assert trig_rep["passed"] and trig_rep["graph_count"] == 8 and trig_rep["nanopub_count"] == 2, trig_rep
-    assert "pav:createdBy <urn:agent:harbor-v4-curator>" in trig
-    assert 'dct:creator "Wei Zhang" , "Li Chen"' in trig
-
-    jld = compile_jsonld(valid_claims, doc=rep["_doc"])
-    assert len(jld["@graph"]) == 2
-    assert jld["@graph"][0]["np:hasPublicationInfo"]["pav:createdBy"] == "urn:agent:harbor-v4-curator"
-    assert "Wei Zhang" in jld["@graph"][0]["np:hasProvenance"]["dct:creator"]
-
-    # 3. Adversarial: Curator vs Paper-Author Conflation + Role Leak + Uncontrolled Predicate
-    conflated_doc = {
-        "case_id": "test-conflation",
-        "curator": "Wei Zhang",
-        "nanopublications": [
-            {
-                "id": "np_conflate",
-                "assertion": {
-                    "statement": "NiFe-LDH transforms OER overpotential.",
-                    "subject": "NiFe-LDH",
-                    "predicate": "magic_transforms",
-                    "object": "OER overpotential",
-                    "polarity": "positive",
-                    "conditions": "1 M KOH",
-                },
-                "evidence": {
-                    "evidence_type": "direct_evidence",
-                    "quote": "decreases the OER overpotential to 210 mV",
-                    "locator": {"page": 5},
-                },
-                "provenance": {"doi": "10.1000/demo.2025", "authors": ["Wei Zhang"], "year": 2025, "curator": "bad_leak"},
-            }
-        ],
-    }
-    rep_conf = validate_nanopubs(conflated_doc, src)
-    assert not rep_conf["passed"] and rep_conf["rejected_count"] == 1
-    reasons_joined = " ".join(rep_conf["errors"])
-    assert "curator_author_conflation" in reasons_joined, rep_conf["errors"]
-    assert "provenance_pubinfo_role_leak" in reasons_joined, rep_conf["errors"]
-    assert "uncontrolled_predicate" in reasons_joined, rep_conf["errors"]
-
-    # 4. Adversarial: TriG corruption detection (undeclared prefix, unbalanced braces, empty named graph)
-    bad_trig_undeclared = trig.replace("biolink:associated_with", "foo:unknownPred")
-    r_bad_pfx = audit_trig(bad_trig_undeclared)
-    assert not r_bad_pfx["passed"] and "foo" in r_bad_pfx["undeclared_prefixes"], r_bad_pfx
-
-    bad_trig_brace = trig + "\n<https://w3id.org/np/broken#Head> {\n"
-    r_bad_brace = audit_trig(bad_trig_brace)
-    assert not r_bad_brace["passed"] and any("Unbalanced braces" in e for e in r_bad_brace["errors"]), r_bad_brace
-
-    bad_trig_empty = "@prefix np: <http://www.nanopub.org/nschema#> .\n<urn:x#Head> { }\n"
-    r_bad_empty = audit_trig(bad_trig_empty)
-    assert not r_bad_empty["passed"] and any("Empty named graph" in e for e in r_bad_empty["errors"]), r_bad_empty
-
-    print(
-        f"nanopub_toolkit.py V4 self-test PASSED "
-        f"(direct result.json claims/assertions loading, hyphen/Greek/math-tolerant quote grounding vs fabricated isolation, "
-        f"2-tier severity, curator/author isolation, 4-graph TriG + JSON-LD, audit-trig corruption catch, "
-        f"rdflib_verified={trig_rep['rdflib_verified']})"
-    )
+    for corrupted, marker in ((trig + "\n<urn:broken#Head> {\n", "Unbalanced braces"), (trig.replace("ro:RO_0002212", "foo:unknownPred", 1), "undeclared_prefix"), (trig.replace("pav:createdBy", 'dct:creator "role-leak" ; pav:createdBy', 1), "role_leak"), (trig.replace("210 mV", "bad\\q", 1), "invalid string escape")):
+        outcome = audit_trig(corrupted)
+        assert not outcome["passed"] and any(marker in e for e in outcome["errors"]), outcome
+    bad_jld = json.loads(json.dumps(jld))
+    bad_jld["@graph"][3]["@graph"][0]["dct:creator"] = ["Wei Zhang"]
+    assert not audit_jsonld(bad_jld)["passed"]
+    print(f"nanopub_toolkit.py V5-red self-test PASSED (ordered grounding, partial isolation, 4+4 named graphs, roles, escapes, deterministic output, rdflib_verified={at['rdflib_verified']})")
     return 0
 
 
 def _run_export(args: argparse.Namespace) -> int:
     raw_doc = json.loads(Path(args.input).read_text(encoding="utf-8-sig"))
     src = load_source_text(args.source)
-    case_doc = json.loads(Path(args.case).read_text(encoding="utf-8-sig")) if getattr(args, "case", None) and Path(args.case).exists() else None
+    case_doc = None
+    if getattr(args, "case", None):
+        case_path = Path(args.case)
+        if not case_path.is_file():
+            raise ValueError(f"case_path_not_found: {case_path}")
+        case_doc = json.loads(case_path.read_text(encoding="utf-8-sig"))
     rep = validate_nanopubs(raw_doc, src, case_doc=case_doc, cli_curator=args.curator)
     doc = rep["_doc"]
     valid_claims = rep["_valid_claims"]
@@ -1074,6 +1133,8 @@ def _run_export(args: argparse.Namespace) -> int:
     trig_text = compile_trig(valid_claims, doc=doc, cli_curator=args.curator) if valid_claims else ""
     jld_obj = compile_jsonld(valid_claims, doc=doc, cli_curator=args.curator)
     trig_audit = audit_trig(trig_text) if valid_claims else {"passed": False, "graph_count": 0, "errors": ["No valid claims to export."]}
+    jsonld_audit = audit_jsonld(jld_obj) if valid_claims else {"passed": False, "graph_count": 0, "errors": ["No valid claims to export."]}
+    overall_ok = bool(valid_claims) and not rep["global_errors"] and trig_audit["passed"] and jsonld_audit["passed"]
 
     Path(args.out_trig).parent.mkdir(parents=True, exist_ok=True)
     Path(args.out_trig).write_text(trig_text, encoding="utf-8")
@@ -1091,24 +1152,26 @@ def _run_export(args: argparse.Namespace) -> int:
         Path(args.out_rejected).write_text(json.dumps(rejected_full, ensure_ascii=False, indent=2), encoding="utf-8")
 
     export_summary = {
-        "status": rep["status"] if trig_audit["passed"] else "failed",
+        "status": rep["status"] if overall_ok else "failed",
         "total_count": rep["total_count"],
         "valid_count": rep["valid_count"],
         "rejected_count": rep["rejected_count"],
+        "global_errors": rep["global_errors"],
         "rejected_claims": rep["rejected_claims"],
         "warnings": rep["warnings"],
         "trig_audit": trig_audit,
+        "jsonld_audit": jsonld_audit,
     }
     txt = json.dumps(export_summary, ensure_ascii=False, indent=2)
     if args.report:
         Path(args.report).parent.mkdir(parents=True, exist_ok=True)
         Path(args.report).write_text(txt, encoding="utf-8")
     print(txt)
-    return 0 if (rep["valid_count"] > 0 and trig_audit["passed"]) else 1
+    return 0 if overall_ok else 1
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="Nanopublication V4 validator, 1-command fault-tolerant exporter & TriG auditor (Reading-14).")
+    ap = argparse.ArgumentParser(description="Nanopublication V5-red direct exporter with ordered grounding and strict 4-graph TriG/JSON-LD audits.")
     sub = ap.add_subparsers(dest="cmd")
 
     p_val = sub.add_parser("validate", help="Validate Nanopublication claims (reads claims.json or /app/output/result.json directly)")
@@ -1174,4 +1237,9 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    try:
+        _exit_code = main()
+    except (OSError, ValueError, TypeError, json.JSONDecodeError) as exc:
+        print(json.dumps({"status": "failed", "error_type": type(exc).__name__, "errors": [str(exc)]}, ensure_ascii=False, indent=2))
+        _exit_code = 1
+    raise SystemExit(_exit_code)

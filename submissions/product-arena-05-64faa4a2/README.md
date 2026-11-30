@@ -1,37 +1,50 @@
-# Writing-09: `writing-methods-experiments` (V4)
+# Writing-09 V5：方法与实验章节写作及溯源审计
 
-面向科研论文“方法与实验（Methods & Experiments）”章节的确定性要素抽取、计划/实测分离、精确 SI 单位对齐、表文双向数值核查与反编造审计 Skill。
+零第三方依赖的科研 Methods/Experiments 写作辅助与确定性审计 Skill。以 V3 的精确事实溯源、计划/实测分离和 SI `Fraction` 等价为主体，保留 V4 的表文双向核查、良性结构编号豁免和自适应交付路径，并加入直接审计、多设置 variation 和严格硬错误分类。
 
-## 核心能力与 V4 升级亮点
+## 核心接口
 
-综合参考 `SakanaAI/AI-Scientist`（基于真实脚本与日志的反幻觉写作和评审清单）与 `going-doer/Paper2Code`（单源配置锚定、显式 `Anything UNCLEAR` 缺口追踪与可复现偏差分级），在 V4 中进一步闭合 4 项关键工程能力（零第三方依赖）：
+```bash
+# 可选：显式公开事实账本
+python3 -B scripts/methods_extractor_auditor.py extract \
+  --input-dir /input --out-json /app/work/extracted_facts.json \
+  --out-table /app/work/param_table.md
 
-1. **多格式抽取与 `planned` / `observed` 严格分离 (`extract`)**：扫描 `.py` / `.yaml` / `.yml` / `.json` / `.toml` / `.ini` / `.cfg` / `.sh` / `.log` / `.txt` / `.csv` / `.md`，为每条参数记录精确 `file:line` 溯源，并按来源区分 `planned`（配置/代码默认/启动脚本）与 `observed`（日志/指标/实测结果）。
-2. **精确有理数 `Fraction` SI 单位等价与冲突检测**：支持时间、质量、体积、长度、电压、功率、压强、频率、内存及浓度单位精确换算；将 `6 s == 6000 ms`、`0.001 == 1e-3` 归类为 `equivalent_units_no_conflict`（零误报），同时立即捕获 `planned_vs_observed_drift` 与真实数值冲突。
-3. **双向 Markdown 表文数值一致性核查 + 零误报无出处审计 (`audit`)**：
-   - 解析草稿中的 Markdown 表格并双向比对正文参数表述与 `extracted_facts.json`，输出 `table_vs_prose_conflicts[]`（在 SI 精确等价空间内比对，避免 `6 s` vs `6000 ms` 误报）。
-   - 对章节/图表编号（`Section 3.1`、`Table 2`、`Fig. 1`、`Step 3`、`3.2.1`）、列表编号（`1.`/`2)`）、引用（`[1-3]`）、年份（`1990–2030`）与结构计数（`6 pillars`/`3 splits`）内置零误报豁免，使 `ungrounded_prose_numbers[]` 精准聚焦真实补造实验数值。
-   - 校验全部 6 大可复现支柱、拦截测试集调参/划分前归一化等泄漏红旗（`leakage_warnings[]`），并自动生成 `author_clarification_questions[]`。
-4. **自适应交付格式 + 四张高分结构化表格 + Harbor 契约递归校验 (`verify_contract.py`)**：
-   - 输出文件名与格式自适应 `/input/case.json` `output_contract`（未指定时默认 `/app/output/methods_and_experiments.md`）。
-   - 配套 4 张标准化表格模板（Executable Method Pipeline、Planned vs Observed Parameter Provenance、Fair-Budget Baseline Comparison、Reproducibility Manifest & Failure-Mode Boundary）及 4 组失效前后对照样例。
+# 核心：直接读取任意工程，审实际终稿并同时验 result.json
+python3 -B scripts/methods_extractor_auditor.py audit \
+  --input-dir /input --draft /app/output/methods_and_experiments.md \
+  --case /input/case.json --result /app/output/result.json \
+  --report /app/work/audit_report.json --out-table /app/work/param_table.md
 
-## 环境与依赖
+# 可选独立复核；与上一步同给 case/result 时无需重复
+python3 -B scripts/verify_contract.py /input/case.json /app/output/result.json
+```
 
-- **Python 3.9+ 标准库**（纯 stdlib，零外部 `pip` 依赖）。
+正常主流程在保存终稿后只有一个核心命令；`extract` 与独立 verifier 均可选。`audit --input-dir` 在内存抽取，无强制 facts 中间文件。`--facts` 仅向后兼容已有公开账本，和 `--input-dir` 二选一。
 
-## 目录结构
+## 数据与判定模型
 
-- `SKILL.md`：Agent 执行入口规范与端到端 SOP
-- `scripts/methods_extractor_auditor.py`：核心 CLI（`extract` / `audit` / `--self-test`）
-- `scripts/verify_contract.py`：Harbor `output_contract` 递归校验器
-- `references/field_checklist.md`：边界现场核对卡
-- `references/methods_checklist_and_templates.md`：六支柱核查表、4 张交付表格模板、4 组失效前后对照样例与追问清单 Schema
-- `examples/minimal_example.md`：合成最小调用示例（示例 — 非正式评测答案）
+- 扫描 `.py/.yaml/.yml/.json/.toml/.ini/.cfg/.sh/.bash/.log/.out/.txt/.md/.csv/.tsv`，跳过常见环境/版本库目录；`case.json` 只用于契约，不当作实验事实。
+- 事实包含 `raw_value`、`origin_stage`、`source=file:line`、精确 canonical `Fraction`、`comparison_class` 和尽可能推断的 `run_scope`。
+- `conflicts[]` 只装可确定的同作用域数值矛盾；`variations[]` 保留多 run/sweep/结果宽表差异；`equivalent_units_no_conflict[]` 保存 SI 或精确数值等价。
+- CSV/TSV 空单元格不会成为 `0`；脚本计算、复杂嵌套数组和隐含配置合并不会被假装解析成功。
+- 六支柱、泄漏、缺失、套话和契约 review 是启发式警告；只有真实数值/无出处实验数/契约错误为 rc=1。操作/用法错误为 `INPUT_ERROR` rc=2。
 
-## 快速自检
+`audit_report.json` 包含 `hard_errors`、`warnings`、`extraction`、`variations`、`pillar_coverage`、`table_vs_prose_conflicts`、`ungrounded_prose_numbers`、`leakage_warnings`、`author_clarification_questions` 和（提供 case/result 时）`contract`。
+
+## 依赖、边界与复用
+
+Python 3.9+ 标准库；无 pip、网络、数据库、私有 API 或用户代码执行。Agent 负责依据真实材料撰写最终答案、同步结构化字段和处理自由文本语义，脚本不自动生成“标准答案”。脚本审计 `.md/.tex` 与 JSON；不自行渲染 Office/PDF。
+
+已知限制：文本抽取无法覆盖全部动态代码/别名/单位；`run_scope` 为保守推断，未识别作用域必须人工核对；契约器不解析 `$ref`，此类条目留在 review，不支持的自然语言约束须看原题。`rc=0` 不等于科学正确或正式评测成功。
+
+## 验证
+
+在 Skill 根目录可运行内置自测：
 
 ```bash
 python3 -B scripts/methods_extractor_auditor.py --self-test
 python3 -B scripts/verify_contract.py --self-test
 ```
+
+所有随附示例均为合成示意；自测仅覆盖确定性逻辑，不包含或替代正式案例与预制答案。

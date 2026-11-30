@@ -1,6 +1,6 @@
-# Nanopublication Schema, Controlled Ontology Vocabulary & 2-Tier Quality Rubrics (v4.0)
+# Nanopublication Schema, Controlled Ontology Vocabulary & 2-Tier Quality Rubrics (V5)
 
-This reference defines the normative data contract, direct-on-output claim loading, controlled ontology predicate vocabulary (`ro:`, `biolink:`, `cito:`, `sio:`, `schema:`), strict curator/author isolation rules, resilient quote grounding, 2-tier severity model, and 4-named-graph TriG invariants used by `reading-nanopublication` v4.0 and `scripts/nanopub_toolkit.py`.
+This reference defines the direct-on-output contract, controlled predicates, strict curator/author isolation, passage-local quote grounding, severity rules, lifecycle exit codes, and four-named-graph invariants enforced in both TriG and JSON-LD by `scripts/nanopub_toolkit.py`.
 
 ---
 
@@ -45,9 +45,10 @@ Every Nanopublication MUST consist of **exactly four non-empty, pairwise-distinc
   - `locator` (object or string, required): Concrete source coordinates (`page`, `section`, `paragraph`, `table`/`figure`).
 - `provenance` (object):
   - `doi` / `paper_id` / `source_title` / `title` / `identifiers` (at least one required; use `"not_reported"` for unavailable DOIs — never fabricate).
-  - `authors` (array[string]): Paper authors from source (or `["not_reported"]`).
+  - `authors` (array[string] or array of `{name}` / `{orcid}` objects): Paper authors from source (or `["not_reported"]`).
   - `year` (int | string): Publication year from source (or `"not_reported"`).
-- `pubinfo` (object, optional): `created_at` (ISO-8601), `created_by` / `curator` (curator override, strictly distinct from paper authors).
+- `pubinfo` (object, optional): `created_at` (ISO-8601 **with timezone**, normalized to UTC), `created_by` / `curator` (curator override, strictly distinct from paper authors). Top-level `created_at` is also accepted. With no timestamp, output records `sci:creationTimeStatus: "not_reported"` and never invents the current time.
+- Top-level `self_curated_by_author` must be JSON boolean `true` to waive curator/author conflation; the string `"false"` is not a waiver. Use this waiver only when the source-verified author really is the curator.
 
 ---
 
@@ -96,10 +97,12 @@ All short predicate keys below compile deterministically to declared ontology CU
 
 ---
 
-## 4. Resilient Quote Grounding & 2-Tier Severity Rules (V4)
+## 4. Passage-Local Grounding, Severity & Audit Rules (V5)
 
-1. **Hyphenation / Greek / Linearized-Math Resilient Quote Grounding**: Before checking verbatim grounding against `--source` (single file or `/input` directory), `nanopub_toolkit.py` repairs line-end hyphenation (`photo-\ncatalyst` → `photocatalyst`), normalizes Unicode dashes/quotes, Greek letters (`α↔alpha`, `β↔beta`, `μ↔mu`), subscripts/superscripts (`CO₂↔CO2`, `cm⁻²↔cm^-2`), and whitespace, falling back to `>= 80%` normalized token overlap. Truly fabricated quotes (`< 80%`) fail with `evidence_quote_grounding_failed` and are isolated into `rejected_claims[]`.
+1. **Hyphenation / Greek / Linearized-Math Resilient Quote Grounding**: Before checking verbatim grounding against `--source` (single file or `/input` directory), `nanopub_toolkit.py` repairs line-end hyphenation (`photo-\ncatalyst` → `photocatalyst`), normalizes Unicode dashes/quotes, Greek letters (`α↔alpha`, `β↔beta`, `μ↔mu`), subscripts/superscripts (`CO₂↔CO2`, `cm⁻²↔cm^-2`), and whitespace. A quote must then be an exact normalized passage or a rare-token-anchored local window with >=90% ordered token coverage and preserved numbers/negators. Whole-source bag-of-words overlap is **not** evidence. Missing paths, empty source sets, or explicitly supplied generated artifacts are global errors (rc=1).
 2. **2-Tier Severity**:
    - **`WARNING` (non-blocking — claim remains valid and exports cleanly)**: `compound_assertion_warning` (multi-clause connectors, semicolons, coordinated finite verbs, length > 280), missing optional `conditions`, duplicate semantic hash, polarity contradiction notice.
-   - **`ERROR` (claim isolated into `rejected_claims[]`, valid claims still export)**: `curator_author_conflation`, `provenance_pubinfo_role_leak`, `uncontrolled_predicate`, `evidence_quote_grounding_failed`, missing core fields, or TriG syntax/prefix failure in `audit-trig`.
-3. **Automatic TriG Syntax & Prefix Audit**: Every `export` / `build` run automatically executes `audit-trig` verifying balanced `{}` braces, 4 non-empty named graphs per Nanopublication, declared `@prefix` for every CURIE, valid IRI/literal escaping, and optional `rdflib` parse verification.
+   - **Claim `ERROR` (isolate only that item)**: malformed objects/conditions, missing core fields, invalid evidence type, `curator_author_conflation`, `provenance_pubinfo_role_leak`, `uncontrolled_predicate`, `evidence_quote_grounding_failed`. With other valid items and passing global/dual-format audits, `export` rc=0 and `status: "partial"`; all-invalid batches rc=1.
+   - **Global / serialization `ERROR` (rc=1)**: case mismatch/missing required contract field, source-loading failure, no valid claims, or TriG/JSON-LD audit failure.
+3. **Dual four-graph audit**: Every `export` / `build` audits TriG and JSON-LD: balanced braces, terminated graph bodies, literal escapes/control characters, prefixes, exactly four non-empty pairwise-distinct same-base graphs per NP, canonical order, required statement/source/curator predicates, and role leakage. JSON-LD uses actual `@id + @graph` named-graph objects. Optional `rdflib` parsing is reported honestly as `rdflib_verified`; internal checks still run if unavailable.
+4. **Determinism**: Content hashes include statement/SPO/polarity/conditions with resolved predicate; creation timestamps derive only from valid input. Repeating export/build on unchanged input produces byte-identical TriG, JSON-LD and clean JSON.

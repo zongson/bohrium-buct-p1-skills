@@ -1,6 +1,6 @@
-# 边界现场核对卡 — Reading-15（文献知识图谱构建 V4）
+# 边界现场核对卡 — Reading-15（文献知识图谱构建 V5）
 
-| 常见高危失分陷阱（虚构示意） | 脚本自动防线（`kg_engine.py` V4 / `verify_contract.py`） | Agent 必须完成的语义裁定 |
+| 常见高危失分陷阱（虚构示意） | 脚本自动防线（`kg_engine.py` V5 / `verify_contract.py`） | Agent 必须完成的语义裁定 |
 |---|---|---|
 | **多轮格式倒腾耗尽预算**：先写私有 `kg_draft.json`、再写 `query_specs.json`、最后重抄 `result.json`。 | `align`/`query`/`audit` 全部直读 `/app/output/result.json`（自动解包 `knowledge_graph`/`graph`/`kg` 与常见字段别名）；`query --auto --write-back` 一步执行 4 条真实查询并写回。 | 直接按 `/input/case.json` 契约编写 `/app/output/result.json`，把算力集中在两轮实体/条件抽取与跨篇裁定上。 |
 | **异构 JSON 入库漏段**：`primary-material.json` 为嵌套 `sections -> paragraphs` 或 `body_paragraphs`/`chunks` 字典。 | `ingest` 递归自适应解析嵌套 JSON、JATS XML（`<p>`/`<sec>`/`<abstract>`/`<caption>`）及 `.md`/`.txt` 回退。 | 核对 `corpus_index.json` 的 `paper_count` 与 `paragraph_count` 非零；公式/上下标存疑时回查 `secondary-publisher.xml`。 |
@@ -9,4 +9,7 @@
 | **JATS 语料伪造 PDF 页码**：输入仅有 JATS `paragraph_id`，却输出 `pdf_page: 1` 或 `"Page 1"`。 | `audit` 在 JATS-only 语料上拦截任何 `pdf_page`/`page`/`locator_type: "pdf_page"` 或伪造 `page_1` ID，报 `fabricated_pdf_page`。 | 全部证据锚点统一写 `locator_type: "jats_paragraph_id"`、真实 `paragraph_id` 与原文短引。 |
 | **同篇多格式冒充跨篇 / 强行合并不同样品**：把 `secondary-material.json` + `secondary-publisher.xml` 当两篇，或把不同电解液的 `Pt-Co` 合成单节点。 | `align` 与 `audit` 识别 `duplicate_format_groups`，拦截 `same_paper_duplicate_format_claimed_as_cross_paper`，并强制多篇图谱同时含 `merge` 与 `do_not_merge`。 | 仅标准化概念/指标可 `merge`；不同物理样品、模型实例、数据集或条件一律写 `do_not_merge` 并附 `condition_difference`。 |
 | **查询不足或同名简称静默折叠**：手写查询遗漏导致 `< 3` 条，或两篇共享简称 `RC` 时混成一个节点。 | `query --auto` 自动执行 `Q1 compare`、`Q2 path`、`Q3 neighborhood`、`Q4 alias`（命中 `>= 2` 未合并节点返回 `status: "ambiguous"`）或 `verify_relation`（`status: "indeterminate"`）。 | 如任务含特定问题，可追加 `--queries` 自定义查询；确认 `queries[]` 不少于 3 条且无跨条件强行合并结论。 |
+| **共享候选直接当真 / 跨篇证据洗涤**：ingest 候选表直接合并，或用 Paper 1 提及 + Paper 2 无关段落共同支撑一个节点。 | `cross_paper_shared_candidate_entities` 标为 REVIEW；`audit` 对每条节点证据锚点独立核名/别名，DOI URL 规范化及重复 ID 也纳入硬门禁。 | 候选表只供两轮抽取补漏，不是 NER 或 merge 答案；每个锚点都要读完并判断条件、转述与关系方向。 |
+| **真实源内冲突遮盖或误报**：同篇 20,000 s 结果 `0.846` 与总结 `0.835` 被平均；不同电位的 degradation/activation 被误判为冲突。 | 显式结构化 Finding 同 source/subject/metric/condition 异值要求同对 `conflict_kept_separate + contradicts`；已保留冲突 REVIEW rc=0，未解决才 rc=1。 | 不同条件不套冲突判据；未提供结构化槽位的语义矛盾仍需人工裁决，脚本不声称全检出。 |
+| **三个空查询对象凑数**：`queries` 长度达到 3 但没有执行类型、状态和子图。 | `audit` 校验 query_id/type/status 和路径、比较、邻域、歧义的结果形状及证据锚点；合法 indeterminate 和三条同模式自定义查询不被硬阻断。 | 核对自动四模式输出确为真实图计算结果，不把结构通过冒称为模型阅读全文的证明。 |
 | **`result.json` 契约缺字段**：漏掉 `/input/case.json` 的 `output_contract` 字段或 `case_id` 类型不一致。 | `verify_contract.py /input/case.json /app/output/result.json` 递归核对全字段与精确类型。 | 终盘交付前确认 `audit` 与 `verify_contract.py` 均退出码 `0`。 |

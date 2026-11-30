@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
-"""Zero-dependency Methods & Experiments multi-format extractor (planned vs observed + exact Fraction SI equivalence), bidirectional table-vs-prose reconciler, & 6-pillar reproducibility auditor (Writing-09 V4)."""
+"""Zero-dependency Methods & Experiments extractor/auditor (Writing-09 red candidate).
+
+Directly reads an arbitrary input directory; preserves V3/V4 exact-Fraction provenance.
+Heuristic findings are warnings (rc=0). HARD_ERROR is reserved for real output-contract
+failures, ungrounded experimental numbers, and same-scope numeric contradictions.
+"""
 
 from __future__ import annotations
 
@@ -13,8 +18,24 @@ from fractions import Fraction
 from pathlib import Path
 from typing import Any
 
-SCAN_EXTS = {".yaml", ".yml", ".json", ".toml", ".ini", ".cfg", ".py", ".sh", ".bash", ".log", ".txt", ".md", ".csv"}
-SKIP_DIRS = {"__pycache__", ".git", ".venv", "venv", "node_modules"}
+SCAN_EXTS = {
+    ".yaml", ".yml", ".json", ".toml", ".ini", ".cfg", ".py", ".sh", ".bash",
+    ".log", ".out", ".txt", ".md", ".csv", ".tsv",
+}
+SKIP_DIRS = {"__pycache__", ".git", ".venv", "venv", "node_modules", ".idea", ".mypy_cache"}
+BOOLEAN_STRINGS = {"true": "true", "false": "false", "yes": "true", "no": "false", "on": "true", "off": "false"}
+PLANNED_FILE_RE = re.compile(
+    r"(?:^|[/\\_\-])(?:config|configs|configuration|params?|grid|plan|planned|sweep|train|training|default|defaults|settings?)(?:$|[/\\_\-.])",
+    re.I,
+)
+MULTI_RUN_PATH_RE = re.compile(
+    r"(?:^|[/\\_\-])(?:runs?|seeds?|sweeps?|grid|results?|metrics?|logs?|benchmarks?|experiments?)(?:$|[/\\_\-.])",
+    re.I,
+)
+RUN_ID_RE = re.compile(
+    r"(?:^|[/\\_\-\s])((?:run|seed|trial|repeat|fold|experiment|exp|job)[_\-]?[A-Za-z0-9]+)(?:$|[/\\_\-.])",
+    re.I,
+)
 
 KEY_ALIASES = {
     "lr": "learning_rate",
@@ -26,7 +47,12 @@ KEY_ALIASES = {
     "batch-size": "batch_size",
     "batch size": "batch_size",
     "train_batch_size": "batch_size",
+    "per_device_train_batch_size": "batch_size",
+    "eval_batch_size": "eval_batch_size",
     "seed": "random_seed",
+    "random_state": "random_seed",
+    "n_repeats": "repeats",
+    "num_runs": "repeats",
     "random-seed": "random_seed",
     "random seed": "random_seed",
     "epoch": "epochs",
@@ -154,6 +180,9 @@ QTY_INLINE_RE = re.compile(
     rf"(?<![A-Za-z0-9_.\-])([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)(?:\s*({UNIT_ALTERNATION})(?![A-Za-z0-9_/]))?(?![A-Za-z0-9_])"
 )
 QTY_GROUP_PAT = rf"([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)(?:\s*({UNIT_ALTERNATION})(?![A-Za-z0-9_/]))?"
+CSV_QUANTITY_RE = re.compile(
+    rf"^\s*({QTY_GROUP_PAT})(?:\s*(?:±|\+/-)\s*({QTY_GROUP_PAT}))?\s*$"
+)
 
 # Parameter extraction patterns
 KV_LINE_RE = re.compile(
@@ -240,7 +269,7 @@ BOILERPLATE_LIMITATION_RE = re.compile(
 
 MISSING_MARKER_RE = re.compile(r"\[MISSING:\s*author_confirm(?:\s*[-:]\s*([^\]]+))?\]", re.I)
 
-# Benign structural/reference exemptions for zero-false-positive prose number auditing (V4)
+# Benign structural/reference exemptions retained from V4 to reduce false positives.
 FILE_LINE_REF_RE = re.compile(r"[A-Za-z0-9_./\-]+\.[a-zA-Z]{1,6}:\d+")
 SECTION_OBJ_REF_RE = re.compile(
     r"\b(?:Sections?|Secs?\.|Tables?|Tabs?\.|Figures?|Figs?\.|Eqs?\.|Equations?|Steps?|Algorithms?|Algs?\.|Appendix|Appendices|Listings?|Phases?|Passes|Pass|Pillars?|Stages?|Cases?|Parts?|Questions?|Q)\s*"
@@ -326,6 +355,14 @@ def parse_quantity(raw_str: str) -> dict[str, Any] | None:
     }
 
 
+def parse_csv_quantity(raw: str) -> str | None:
+    """Extract the central exact quantity from a CSV cell; blanks remain missing."""
+    match = CSV_QUANTITY_RE.match(raw)
+    if not match:
+        return None
+    return match.group(1).strip()
+
+
 def quantity_equiv_sigs(pq: dict[str, Any]) -> set[tuple[str, str]]:
     """Return canonical exact-Fraction signature(s) for SI & percent/decimal equivalence matching."""
     sigs: set[tuple[str, str]] = {(pq["dimension"], pq["canonical_fraction"])}
@@ -345,16 +382,41 @@ def quantity_equiv_sigs(pq: dict[str, Any]) -> set[tuple[str, str]]:
 
 
 def classify_origin_stage(rel_path: str, ext: str, line_text: str = "") -> str:
-    """Classify provenance strictly as 'planned' (config/code/script) vs 'observed' (logs/metrics/results)."""
+    """Classify source role without treating a path label as a scientific fact."""
     if ext in {".log", ".out"}:
         return "observed"
+    if re.search(r"(?:^|[/\\_\-])(?:planned?|configs?|grid|sweep)(?:$|[/\\_\-.])", rel_path, re.I):
+        return "planned"
     if OBSERVED_PATH_RE.search(rel_path):
         return "observed"
-    if ext == ".csv" and not re.search(r"config|param|grid|plan|sweep", rel_path, re.I):
+    if ext in {".csv", ".tsv"} and not re.search(r"config|param|grid|plan|sweep", rel_path, re.I):
         return "observed"
     if ext in {".txt", ".md"} and line_text and OBSERVED_LINE_RE.search(line_text):
         return "observed"
     return "planned"
+
+
+def _run_scope(rel_path: str, source: str = "") -> str:
+    """Best-effort execution scope; unknown scopes are mixed only with explicit warnings."""
+    probe = f"{rel_path} {source}"
+    match = RUN_ID_RE.search(probe)
+    return match.group(1).lower() if match else "default"
+
+
+def _comparison_scope(rel_path: str, stage: str, source: str = "", section: str = "") -> tuple[str, str, str]:
+    """Return (comparison_class, run scope, section) for conservative grouping.
+
+    Different executions are compared as variations, not contradictions; an unknown
+    scope remains explicitly marked ``default`` for manual review.
+    """
+    low = f"{rel_path} {source}".lower()
+    multi = bool(MULTI_RUN_PATH_RE.search(rel_path)) or bool(re.search(r"\[.*(?:seed|run|trial|sweep)", low))
+    planned_multi = stage == "planned" and (
+        multi or bool(re.search(r"(?:^|[/\\_\-])(?:planned?|grid|sweep)(?:$|[/\\_\-.])", rel_path, re.I))
+    )
+    observed_multi = stage == "observed" and (multi or Path(rel_path).suffix.lower() in {".csv", ".tsv"})
+    is_multi = planned_multi or observed_multi
+    return ("multi_setting" if is_multi else "single_setting", _run_scope(rel_path, source), section or "default")
 
 
 def _find_json_key_line(lines: list[str], key_leaf: str) -> int:
@@ -393,14 +455,21 @@ def extract_facts(input_dir: Path) -> dict[str, Any]:
     def add_record(key: str, raw_val: str, stage: str, source: str) -> None:
         if not key or key in STOP_KEYS or len(raw_val) > 64:
             return
-        val_clean = raw_val.strip().strip("\"',;")
+        val_clean = raw_val.strip().strip("\"',;`*")
         if not val_clean:
             return
+        val_clean = BOOLEAN_STRINGS.get(val_clean.lower(), val_clean)
         q = parse_quantity(val_clean)
+        source_hint = source
+        source_locator = source.split(" ", 1)[0]
+        rel_path = source_locator.rsplit(":", 1)[0]
+        comparison_class, run_scope, _ = _comparison_scope(rel_path, stage, source_hint)
         rec: dict[str, Any] = {
             "raw_value": val_clean,
             "origin_stage": stage,
-            "source": source,
+            "source": source_locator,
+            "comparison_class": comparison_class,
+            "run_scope": run_scope,
             "is_numeric": q is not None,
         }
         if q is not None:
@@ -452,19 +521,28 @@ def extract_facts(input_dir: Path) -> dict[str, Any]:
             except Exception:
                 pass
 
-        # 2. CSV tables
-        if ext == ".csv":
+        # 2. Delimited wide/missing tables: empty cells never become zero/false.
+        if ext in {".csv", ".tsv"}:
             try:
-                rows = list(csv.reader(io.StringIO(text)))
+                delimiter = "\t" if ext == ".tsv" else ","
+                rows = list(csv.reader(io.StringIO(text), delimiter=delimiter))
                 if len(rows) >= 2:
-                    headers = [h.strip() for h in rows[0]]
+                    headers = [h.strip().lstrip("\ufeff") for h in rows[0]]
                     for r_idx, row in enumerate(rows[1:], start=2):
+                        row_scope = ""
+                        for scope_header in ("run_id", "run", "seed", "trial", "fold"):
+                            if scope_header in headers:
+                                cell_index = headers.index(scope_header)
+                                if cell_index < len(row) and row[cell_index].strip():
+                                    row_scope = f"run_{row[cell_index].strip()}"
+                                    break
                         for col_i, cell in enumerate(row):
                             if col_i < len(headers) and headers[col_i]:
-                                cell_s = cell.strip()
-                                if parse_quantity(cell_s) is not None:
-                                    add_record(norm_param_name(headers[col_i]), cell_s, file_stage, f"{rel}:{r_idx}")
-            except Exception:
+                                cell_s = parse_csv_quantity(cell)
+                                if cell_s is not None:
+                                    add_record(norm_param_name(headers[col_i]), cell_s, file_stage, f"{rel}:{r_idx} {row_scope}")
+            except (csv.Error, UnicodeError):
+                # Malformed text is surfaced by scan coverage, never converted into a fact.
                 pass
 
         # 3. Line-by-line extraction (YAML/INI/TOML/PY/SH/LOG/TXT/MD)
@@ -499,10 +577,30 @@ def extract_facts(input_dir: Path) -> dict[str, Any]:
                 nk = norm_param_name(fm.group(1))
                 add_record(nk, fm.group(2), line_stage, f"{rel}:{lineno}")
 
-    # Deduplicate and compare using exact canonical Fraction signatures
+    # Deduplicate and compare exact canonical signatures by conservative execution scope.
     dedup_params: dict[str, list[dict[str, Any]]] = {}
     conflicts: list[dict[str, Any]] = []
+    variations: list[dict[str, Any]] = []
     equivalent_units: list[dict[str, Any]] = []
+
+    def canon_sig(o: dict[str, Any]) -> tuple[str, str]:
+        if o["is_numeric"]:
+            return (o["canonical_dimension"], o["canonical_value_exact"])
+        return ("string", o["raw_value"].lower())
+
+    def conflict_record(k: str, members: list[dict[str, Any]], conflict_type: str) -> dict[str, Any]:
+        return {
+            "parameter": k,
+            "conflict_type": conflict_type,
+            "severity": "high",
+            "code": "NUMERIC_CONFLICT",
+            "raw_values": sorted({o["raw_value"] for o in members}),
+            "origin_stages": sorted({o["origin_stage"] for o in members}),
+            "planned_values": sorted({o["raw_value"] for o in members if o["origin_stage"] == "planned"}),
+            "observed_values": sorted({o["raw_value"] for o in members if o["origin_stage"] == "observed"}),
+            "run_scopes": sorted({o.get("run_scope", "default") for o in members}),
+            "occurrences": members,
+        }
 
     for k, occs in sorted(raw_records.items()):
         uniq: list[dict[str, Any]] = []
@@ -513,12 +611,7 @@ def extract_facts(input_dir: Path) -> dict[str, Any]:
                 seen.add(key_tup)
                 uniq.append(o)
         dedup_params[k] = uniq
-
-        def canon_sig(o: dict[str, Any]) -> tuple[str, str]:
-            if o["is_numeric"]:
-                return (o["canonical_dimension"], o["canonical_value_exact"])
-            return ("string", o["raw_value"].lower())
-
+        numeric = [o for o in uniq if o["is_numeric"]]
         sigs = {canon_sig(o) for o in uniq}
         raw_vals = sorted({o["raw_value"] for o in uniq})
         stages = sorted({o["origin_stage"] for o in uniq})
@@ -537,33 +630,48 @@ def extract_facts(input_dir: Path) -> dict[str, Any]:
                     "origin_stages": stages,
                     "occurrences": uniq,
                 })
-        else:
-            planned_sigs = {canon_sig(o) for o in uniq if o["origin_stage"] == "planned"}
-            observed_sigs = {canon_sig(o) for o in uniq if o["origin_stage"] == "observed"}
-            dims = {s[0] for s in sigs if s[0] != "string"}
+            continue
 
-            if planned_sigs and observed_sigs and planned_sigs != observed_sigs:
-                ctype = "planned_vs_observed_drift"
-                sev = "high"
-            elif len(dims) > 1:
-                ctype = "unit_dimension_mismatch"
-                sev = "high"
-            elif stages == ["planned"]:
-                ctype = "cross_config_conflict"
-                sev = "high"
-            else:
-                ctype = "cross_run_variance"
-                sev = "medium"
+        conflicting_members: list[dict[str, Any]] = []
+        single = [o for o in numeric if o.get("comparison_class") == "single_setting"]
+        multi = [o for o in numeric if o.get("comparison_class") == "multi_setting"]
 
-            conflicts.append({
+        # Same-stage contradictions are hard only in one config scope or one run/file.
+        same_scope_groups: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
+        for occ in single + [o for o in multi if o["origin_stage"] == "observed" and Path(o["source"].split(":", 1)[0]).suffix.lower() not in {".csv", ".tsv"}]:
+            source_file = occ["source"].split(":", 1)[0]
+            scope = occ.get("run_scope", "default")
+            if occ["origin_stage"] == "planned":
+                source_file = "*"
+            same_scope_groups.setdefault((occ["origin_stage"], scope, source_file), []).append(occ)
+        for (stage, _, _), members in same_scope_groups.items():
+            if len({canon_sig(o) for o in members}) > 1:
+                conflicting_members.extend(members)
+                conflicts.append(conflict_record(
+                    k, members, "cross_config_conflict" if stage == "planned" else "same_run_numeric_conflict"
+                ))
+
+        # A single planned setting versus a single observed execution exposes real drift.
+        # Multi-run/sweep/result-table values are kept as variations, not contradictions.
+        planned = [o for o in single if o["origin_stage"] == "planned"]
+        observed = [o for o in numeric if o["origin_stage"] == "observed"]
+        planned_sigs = {canon_sig(o) for o in planned}
+        observed_sigs = {canon_sig(o) for o in observed}
+        if planned and len(planned_sigs) == 1 and len(observed_sigs) == 1 and planned_sigs != observed_sigs:
+            members = planned + observed
+            conflicting_members.extend(members)
+            conflicts.append(conflict_record(k, members, "planned_vs_observed_drift"))
+
+        # Non-numeric or explicitly multi-setting differences are reviewable variations.
+        covered_ids = {id(o) for o in conflicting_members}
+        remaining = [o for o in uniq if id(o) not in covered_ids]
+        if remaining and (len({canon_sig(o) for o in remaining}) > 1 or multi):
+            variations.append({
                 "parameter": k,
-                "conflict_type": ctype,
-                "severity": sev,
-                "raw_values": raw_vals,
-                "origin_stages": stages,
-                "planned_values": sorted({o["raw_value"] for o in uniq if o["origin_stage"] == "planned"}),
-                "observed_values": sorted({o["raw_value"] for o in uniq if o["origin_stage"] == "observed"}),
-                "occurrences": uniq,
+                "variation_type": "multi_setting_values" if multi else "non_numeric_or_cross_scope_values",
+                "raw_values": sorted({o["raw_value"] for o in remaining}),
+                "origin_stages": sorted({o["origin_stage"] for o in remaining}),
+                "occurrences": remaining,
             })
 
     return {
@@ -571,6 +679,7 @@ def extract_facts(input_dir: Path) -> dict[str, Any]:
         "parameter_count": len(dedup_params),
         "parameters": dedup_params,
         "conflicts": conflicts,
+        "variations": variations,
         "equivalent_units_no_conflict": equivalent_units,
         "artifact_numbers": sorted(artifact_numbers_raw),
         "artifact_canonical_quantities": sorted([list(x) for x in artifact_canonical_sigs]),
@@ -584,6 +693,7 @@ def render_param_table(facts: dict[str, Any]) -> str:
     ]
     conflict_map = {c["parameter"]: c["conflict_type"] for c in facts.get("conflicts", [])}
     equiv_set = {e["parameter"] for e in facts.get("equivalent_units_no_conflict", [])}
+    variation_set = {v["parameter"] for v in facts.get("variations", [])}
 
     for k, occs in (facts.get("parameters") or {}).items():
         p_vals = ", ".join(sorted({o["raw_value"] for o in occs if o["origin_stage"] == "planned"})) or "-"
@@ -599,9 +709,12 @@ def render_param_table(facts: dict[str, Any]) -> str:
             status = f"CONFLICT ({conflict_map[k]})"
         elif k in equiv_set:
             status = "EQUIVALENT_UNITS"
+        elif k in variation_set:
+            status = "VARIATION (multi-setting/cross-scope)"
         else:
             status = "OK"
-        lines.append(f"| `{k}` | `{p_vals}` | `{o_vals}` | `{canon}` | `[scope]` | `{srcs}` | {status} |")
+        scopes = ", ".join(sorted({o.get("run_scope", "default") for o in occs}))
+        lines.append(f"| `{k}` | `{p_vals}` | `{o_vals}` | `{canon}` | `{scopes}` | `{srcs}` | {status} |")
     return "\n".join(lines) + "\n"
 
 
@@ -765,7 +878,7 @@ def audit_draft(
     result_doc: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Audit drafted Methods & Experiments against 6 pillars, exact SI provenance, table-vs-prose consistency, leakage red flags, and clarification queue."""
-    errors: list[str] = []
+    hard_errors: list[dict[str, Any]] = []
     warnings: list[str] = []
 
     # 1. Six mandatory reproducibility pillars
@@ -774,13 +887,20 @@ def audit_draft(
         ok = bool(pat.search(draft))
         pillar_coverage[pname] = ok
         if not ok:
-            errors.append(f"Missing mandatory reproducibility pillar: {pname}")
+            warnings.append(f"HEURISTIC missing_pillar: {pname}; author review required (not a hard failure).")
 
     # 2. Unaddressed cross-file & planned-vs-observed conflicts
     unaddressed_conflicts: list[dict[str, Any]] = []
     draft_low = draft.lower()
     for c in facts.get("conflicts") or []:
         p = c["parameter"]
+        hard_errors.append({
+            "code": "NUMERIC_CONFLICT",
+            "parameter": p,
+            "conflict_type": c.get("conflict_type"),
+            "message": f"Same-scope numeric contradiction for '{p}': {c.get('raw_values')}",
+            "occurrences": c.get("occurrences", []),
+        })
         if p not in draft_low and p.replace("_", " ") not in draft_low:
             unaddressed_conflicts.append(c)
             warnings.append(
@@ -833,14 +953,20 @@ def audit_draft(
                         ),
                     }
                     table_vs_prose_conflicts.append(conflict_rec)
-                    warnings.append(f"Table-vs-prose numeric conflict on '{pkey}': {conflict_rec['reason']}")
+                    hard_errors.append({"code": "NUMERIC_CONFLICT", "parameter": pkey, **conflict_rec})
+                    warnings.append(f"HARD numeric table-vs-prose conflict on '{pkey}': {conflict_rec['reason']}")
 
         # 3b. Cross-check draft table vs extracted_facts.json for parameter-value swap detection
         if f_sigs:
             for te in t_entries:
                 if not (te["sigs"] & f_sigs):
+                    hard_errors.append({
+                        "code": "UNGROUNDED_NUMBER", "parameter": pkey, "line": te["line"],
+                        "raw_text": te["raw_value"], "facts_values": f_raws,
+                        "message": f"Table value for '{pkey}' has no matching value in artifacts.",
+                    })
                     warnings.append(
-                        f"Table-vs-facts mismatch on '{pkey}' at line {te['line']}: "
+                        f"HARD table-vs-facts mismatch on '{pkey}' at line {te['line']}: "
                         f"table has '{te['raw_value']}' while source artifacts record {f_raws}."
                     )
 
@@ -933,14 +1059,16 @@ def audit_draft(
 
                 if not is_grounded and (lineno, raw_tok) not in seen_ungrounded:
                     seen_ungrounded.add((lineno, raw_tok))
-                    ungrounded_prose_numbers.append({
+                    rec = {
                         "line": lineno,
                         "raw_text": raw_tok,
                         "dimension": pq["dimension"],
                         "canonical_value_exact": pq["canonical_fraction"],
                         "canonical_unit": pq["canonical_unit"],
                         "context": stripped[:140],
-                    })
+                    }
+                    ungrounded_prose_numbers.append(rec)
+                    hard_errors.append({"code": "UNGROUNDED_NUMBER", **rec})
 
     if ungrounded_prose_numbers:
         sample_vals = [x["raw_text"] for x in ungrounded_prose_numbers[:10]]
@@ -986,7 +1114,7 @@ def audit_draft(
             q_idx += 1
 
     for c in facts.get("conflicts") or []:
-        if c["conflict_type"] in ("planned_vs_observed_drift", "cross_config_conflict", "unit_dimension_mismatch"):
+        if c["conflict_type"] in ("planned_vs_observed_drift", "cross_config_conflict", "same_run_numeric_conflict", "unit_dimension_mismatch"):
             field = c["parameter"]
             if field in seen_fields:
                 continue
@@ -1002,21 +1130,35 @@ def audit_draft(
             })
             q_idx += 1
 
-    # 8. Optional Harbor output_contract basic check (full recursive check via verify_contract.py)
-    if case_doc and result_doc is not None:
-        oc = case_doc.get("output_contract")
-        reqs = oc.get("required_fields", []) if isinstance(oc, dict) else []
-        for rf in reqs:
-            if rf not in result_doc:
-                errors.append(f"Missing output_contract field in result.json: {rf}")
+    # 8. Exact Harbor contract checks are hard; review-only schema notes are not.
+    contract_report: dict[str, Any] | None = None
+    if case_doc is not None and result_doc is not None:
+        from verify_contract import verify_contract
+        contract_report = verify_contract(case_doc, result_doc)
+        for detail in contract_report.get("errors", []):
+            hard_errors.append({"code": "CONTRACT_ERROR", "message": detail})
+        for detail in contract_report.get("review", []):
+            warnings.append(f"CONTRACT_REVIEW (rc=0): {detail}")
 
+    error_messages = [e.get("message") or e.get("reason") or str(e) for e in hard_errors]
     return {
-        "passed": len(errors) == 0,
-        "error_count": len(errors),
+        "passed": not hard_errors,
+        "rc": 0 if not hard_errors else 1,
+        "status": "ok" if not hard_errors else "HARD_ERROR",
+        "error_count": len(hard_errors),
         "warning_count": len(warnings),
         "pillar_coverage": pillar_coverage,
-        "errors": errors,
+        "hard_errors": hard_errors,
+        "errors": error_messages,
         "warnings": warnings,
+        "contract": contract_report,
+        "extraction": {
+            "scanned_files": facts.get("scanned_files", []),
+            "parameter_count": facts.get("parameter_count", 0),
+            "conflicts": facts.get("conflicts", []),
+            "equivalent_units_no_conflict": facts.get("equivalent_units_no_conflict", []),
+        },
+        "variations": facts.get("variations", []),
         "table_vs_prose_conflicts": table_vs_prose_conflicts,
         "ungrounded_prose_numbers": ungrounded_prose_numbers,
         "unaddressed_conflicts": [c["parameter"] for c in unaddressed_conflicts],
@@ -1079,8 +1221,8 @@ def run_self_test() -> int:
             "## Metrics and Statistics\nValidation accuracy reached 91.2%; statistical significance test: [MISSING: author_confirm].\n"
             "## Compute and Environment\nHardware GPU model: [MISSING: author_confirm]; failure bound above 50 epochs.\n"
         )
-        r_ok = audit_draft(facts, good_draft)
-        assert r_ok["passed"], f"Expected pass, got {r_ok}"
+        r_ok = audit_draft(dict(facts, conflicts=[]), good_draft)
+        assert r_ok["passed"], f"Expected no ungrounded/table errors in source-aligned draft, got {r_ok}"
         assert len(r_ok["ungrounded_prose_numbers"]) == 0, f"Unexpected ungrounded numbers (benign exemption failed): {r_ok['ungrounded_prose_numbers']}"
         assert len(r_ok["table_vs_prose_conflicts"]) == 0, f"False alarm table_vs_prose conflict on SI-equivalent values: {r_ok['table_vs_prose_conflicts']}"
         assert len(r_ok["leakage_warnings"]) == 0, r_ok["leakage_warnings"]
@@ -1104,55 +1246,99 @@ def run_self_test() -> int:
         assert "60 s" in ug_texts and "99.7%" in ug_texts, ug_texts
         assert any(lw["kind"] == "test_set_tuning_leakage" for lw in r_bad["leakage_warnings"]), r_bad["leakage_warnings"]
 
-    print("methods_extractor_auditor.py V4 self-test PASSED")
+        # Heuristic-only deficiencies are deliberately rc=0.
+        r_heuristic = audit_draft({"artifact_canonical_quantities": [], "artifact_numbers": [], "parameters": [], "conflicts": []}, "Method only")
+        assert r_heuristic["passed"] and r_heuristic["warning_count"] >= 5, r_heuristic
+
+    print("methods_extractor_auditor.py red-candidate self-test PASSED (not official Harness)")
     return 0
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="Methods & Experiments fact extractor (planned vs observed + SI Fraction equivalence), table-vs-prose reconciler & 6-pillar auditor (Writing-09 V4).")
+    ap = argparse.ArgumentParser(description="Writing-09 direct extractor/auditor; heuristics return rc=0 and only evidence/contract defects return rc=1.")
     sub = ap.add_subparsers(dest="cmd")
 
-    p_ex = sub.add_parser("extract", help="Extract parameters (planned vs observed), SI equivalences, and conflicts with file:line provenance")
-    p_ex.add_argument("--input-dir", required=True, help="Directory containing source configs, code, scripts, logs, and notes")
-    p_ex.add_argument("--out-json", required=True, help="Path to write extracted_facts.json")
-    p_ex.add_argument("--out-table", help="Optional path to write provenance Markdown parameter table")
+    p_ex = sub.add_parser("extract", help="Optional public fact ledger with file:line provenance")
+    p_ex.add_argument("--input-dir", required=True, help="Arbitrary material root (for example /input)")
+    p_ex.add_argument("--out-json", required=True, help="Explicit public fact-ledger destination")
+    p_ex.add_argument("--out-table", help="Optional editable Markdown parameter table")
 
-    p_au = sub.add_parser("audit", help="Audit drafted Methods & Experiments section against extracted facts")
-    p_au.add_argument("--facts", required=True, help="Path to extracted_facts.json")
-    p_au.add_argument("--draft", required=True, help="Path to drafted Methods & Experiments file (.md or .tex)")
-    p_au.add_argument("--case", help="Optional path to /input/case.json")
-    p_au.add_argument("--result", help="Optional path to /app/output/result.json")
-    p_au.add_argument("--report", help="Optional path to write audit_report.json")
+    p_au = sub.add_parser("audit", help="Directly audit final draft + result.json without a private facts exchange")
+    p_au.add_argument("--input-dir", help="Arbitrary material root; extracts in memory")
+    p_au.add_argument("--facts", help="Backward-compatible public fact ledger (mutually exclusive with --input-dir)")
+    p_au.add_argument("--draft", required=True, help="Actual editable final .md or .tex, not a prepared answer")
+    p_au.add_argument("--case", help="Actual /input/case.json for recursive contract verification")
+    p_au.add_argument("--result", help="Actual /app/output/result.json")
+    p_au.add_argument("--report", help="Optional public audit report JSON")
+    p_au.add_argument("--out-table", help="Optional public/editable provenance table Markdown")
 
-    ap.add_argument("--self-test", action="store_true", help="Run built-in adversarial self-test")
+    ap.add_argument("--self-test", action="store_true", help="Run built-in deterministic unit tests (not Harness)")
     args = ap.parse_args()
 
     if args.self_test:
         return run_self_test()
 
     if args.cmd == "extract":
-        facts = extract_facts(Path(args.input_dir))
-        Path(args.out_json).parent.mkdir(parents=True, exist_ok=True)
-        Path(args.out_json).write_text(json.dumps(facts, ensure_ascii=False, indent=2), encoding="utf-8")
-        if args.out_table:
-            Path(args.out_table).parent.mkdir(parents=True, exist_ok=True)
-            Path(args.out_table).write_text(render_param_table(facts), encoding="utf-8")
+        try:
+            facts = extract_facts(Path(args.input_dir))
+            Path(args.out_json).parent.mkdir(parents=True, exist_ok=True)
+            Path(args.out_json).write_text(json.dumps(facts, ensure_ascii=False, indent=2), encoding="utf-8")
+            if args.out_table:
+                Path(args.out_table).parent.mkdir(parents=True, exist_ok=True)
+                Path(args.out_table).write_text(render_param_table(facts), encoding="utf-8")
+        except (OSError, ValueError) as exc:
+            print(json.dumps({"status": "INPUT_ERROR", "message": str(exc)}, ensure_ascii=False))
+            return 2
         print(
             f"Scanned {len(facts['scanned_files'])} files, {facts['parameter_count']} params, "
-            f"{len(facts['conflicts'])} conflicts, {len(facts['equivalent_units_no_conflict'])} SI equivalences."
+            f"{len(facts['conflicts'])} HARD numeric conflicts, {len(facts.get('variations', []))} variations, "
+            f"{len(facts['equivalent_units_no_conflict'])} SI equivalences."
         )
         return 0
 
     if args.cmd == "audit":
-        facts = json.loads(Path(args.facts).read_text(encoding="utf-8"))
-        draft = Path(args.draft).read_text(encoding="utf-8", errors="replace")
-        c_doc = json.loads(Path(args.case).read_text(encoding="utf-8-sig")) if args.case and Path(args.case).is_file() else None
-        r_doc = json.loads(Path(args.result).read_text(encoding="utf-8-sig")) if args.result and Path(args.result).is_file() else None
-        rep = audit_draft(facts, draft, c_doc, r_doc)
+        if bool(args.input_dir) == bool(args.facts):
+            ap.error("audit requires exactly one of --input-dir or --facts")
+        try:
+            if args.input_dir:
+                facts = extract_facts(Path(args.input_dir))
+            else:
+                facts = json.loads(Path(args.facts).read_text(encoding="utf-8-sig"))
+            draft_path = Path(args.draft)
+            if not draft_path.is_file():
+                raise OSError(f"Editable draft not found: {draft_path}")
+            draft = draft_path.read_text(encoding="utf-8-sig", errors="strict")
+            case_doc = None
+            result_doc = None
+            if args.case:
+                case_path = Path(args.case)
+                if not case_path.is_file():
+                    raise OSError(f"case.json not found: {case_path}")
+                case_doc = json.loads(case_path.read_text(encoding="utf-8-sig"))
+            if args.result:
+                result_path = Path(args.result)
+                if not result_path.is_file():
+                    raise OSError(f"result.json not found: {result_path}")
+                result_doc = json.loads(result_path.read_text(encoding="utf-8-sig"))
+        except json.JSONDecodeError as exc:
+            rep = {"passed": False, "status": "HARD_ERROR", "hard_errors": [{"code": "CONTRACT_ERROR", "message": f"Invalid JSON: {exc}"}]}
+            print(json.dumps(rep, ensure_ascii=False, indent=2))
+            return 1
+        except (OSError, UnicodeError, ValueError) as exc:
+            print(json.dumps({"status": "INPUT_ERROR", "message": str(exc)}, ensure_ascii=False, indent=2))
+            return 2
+        rep = audit_draft(facts, draft, case_doc, result_doc)
         txt = json.dumps(rep, ensure_ascii=False, indent=2)
-        if args.report:
-            Path(args.report).parent.mkdir(parents=True, exist_ok=True)
-            Path(args.report).write_text(txt, encoding="utf-8")
+        try:
+            if args.report:
+                Path(args.report).parent.mkdir(parents=True, exist_ok=True)
+                Path(args.report).write_text(txt, encoding="utf-8")
+            if args.out_table:
+                Path(args.out_table).parent.mkdir(parents=True, exist_ok=True)
+                Path(args.out_table).write_text(render_param_table(facts), encoding="utf-8")
+        except OSError as exc:
+            print(json.dumps({"status": "INPUT_ERROR", "message": f"Cannot write requested public output: {exc}"}, ensure_ascii=False))
+            return 2
         print(txt)
         return 0 if rep["passed"] else 1
 

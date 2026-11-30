@@ -1,58 +1,58 @@
-# Minimal Invocation Example — Writing-09 (`writing-methods-experiments` V4)
+# 最小调用示例（合成示意，非正式评测答案）
 
-> **示例 — 非正式评测答案（Synthetic Example Only）**：以下为最小合成样例，仅演示 `planned` vs `observed` 抽取、精确 `Fraction` SI 单位等价判定、Markdown 表文双向核查、六支柱/无出处数值审计与契约校验流程，不代表任何正式评测案例或答案。
+以下仅演示真实接口，不代表固定官方案例、正式结果或 Harness 得分。
 
-## 1. Exact CLI Invocation Pipeline (与脚本 100% 一致)
+## 一条核心命令
+
+Agent 先按实际 `case.json` 写完可编辑终稿和 `result.json`，再运行：
 
 ```bash
-# 1. 多格式参数抽取（区分 planned vs observed + 精确 SI 换算）
-python3 /skills/weekly-skill/scripts/methods_extractor_auditor.py extract \
+python3 -B /skills/weekly-skill/scripts/methods_extractor_auditor.py audit \
   --input-dir /input \
-  --out-json /app/work/extracted_facts.json \
-  --out-table /app/work/param_table.md
-
-# 2. 六支柱、表文双向一致、零误报无出处数值、数据泄漏与追问队列审计
-#    (若 output_contract 指定了其他文件名/格式，将 --draft 指向实际交付稿件路径)
-python3 /skills/weekly-skill/scripts/methods_extractor_auditor.py audit \
-  --facts /app/work/extracted_facts.json \
   --draft /app/output/methods_and_experiments.md \
   --case /input/case.json \
   --result /app/output/result.json \
-  --report /app/work/audit_report.json
-
-# 3. Harbor 输出契约校验
-python3 /skills/weekly-skill/scripts/verify_contract.py \
-  /input/case.json \
-  /app/output/result.json
+  --report /app/work/audit_report.json \
+  --out-table /app/work/param_table.md
 ```
 
-## 2. Illustrative Provenance Parameter Table (示例输出 — 非正式评测答案)
+不需要先创建 `extracted_facts.json`。若实际契约指定 `methods.tex` 或其他路径，传入实际终稿而非默认示例路径。
+
+## 可选公开账本和独立契约命令
+
+```bash
+python3 -B /skills/weekly-skill/scripts/methods_extractor_auditor.py extract \
+  --input-dir /input --out-json /app/work/extracted_facts.json \
+  --out-table /app/work/param_table.md
+
+python3 -B /skills/weekly-skill/scripts/verify_contract.py \
+  /input/case.json /app/output/result.json
+```
+
+## 合成参数表示意
 
 | Parameter | Planned | Observed | Canonical SI | Scope | Source (`file:line`) | Status |
 |---|---|---|---|---|---|---|
-| `timeout` | `6 s` | `6000 ms` | `6 s` | Evaluation | `config.yaml:1, logs/run_01.log:1` | `EQUIVALENT_UNITS` |
-| `weight_decay` | `0.001` | `1e-3` | `1/1000` | Training | `config.yaml:2, logs/run_01.log:1` | `EQUIVALENT_UNITS` |
-| `learning_rate` | `1e-4` | `3e-4` | `3/10000` | Training | `config.yaml:3, logs/run_01.log:1` | `CONFLICT (planned_vs_observed_drift)` |
-| `batch_size` | `64` | `64` | `64` | Training | `config.yaml:5, logs/run_01.log:1` | `OK` |
+| `timeout` | `6 s` | `6000 ms` | `6 s` | Evaluation | `config.yaml:1`, `logs/run_01.log:1` | `EQUIVALENT_UNITS` |
+| `learning_rate` | `1e-4` | `3e-4` | `3/10000` | run_01 | `config.yaml:3`, `logs/run_01.log:1` | `CONFLICT` |
+| `batch_size` | `64` | `64, 128` | `64,128` | run_01/run_02 | `sweep.csv:2-3` | `VARIATION` |
 | `random_seed` | `[MISSING: author_confirm]` | `[MISSING: author_confirm]` | `-` | All runs | `author_confirm` | `MISSING` |
 
-## 3. Illustrative Audit JSON Snippet (含表文双向核查)
+这些值只用于说明输出结构，不得复制到真实答案。
+
+## 启发式警告的示意返回
+
+仅缺可复现内容而无硬错误时，结构类似：
 
 ```json
 {
   "passed": true,
-  "error_count": 0,
-  "warning_count": 0,
-  "pillar_coverage": {
-    "problem_and_method": true,
-    "dataset_and_splits": true,
-    "baselines_and_fair_budget": true,
-    "hyperparameters_and_seeds": true,
-    "metrics_and_statistics": true,
-    "compute_and_environment": true
-  },
-  "table_vs_prose_conflicts": [],
-  "ungrounded_prose_numbers": [],
-  "leakage_warnings": []
+  "rc": 0,
+  "status": "ok",
+  "hard_errors": [],
+  "pillar_coverage": {"problem_and_method": true, "dataset_and_splits": false},
+  "warnings": ["HEURISTIC missing_pillar: dataset_and_splits; author review required (not a hard failure)."]
 }
 ```
+
+真实冲突、无出处实验数或契约错误会产生相应 `hard_errors[].code` 与 rc=1；脚本自检不等同于官方 Agent/DeepSeek Harness。

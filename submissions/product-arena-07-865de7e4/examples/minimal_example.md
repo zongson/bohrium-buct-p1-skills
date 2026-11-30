@@ -1,79 +1,52 @@
-# Minimal Invocation Example — Writing-13 (`writing-latex-compiler` V4)
+# Writing-13 V5：LaTeX 构建最小调用示例
 
-> **示例 — 非正式评测答案（Synthetic Example Only）**：以下为最小合成调用样例，演示 V4 双模式（从零写作 / 已有工程修复）、自动主文件发现（无需硬编码 `--tex`）、容器字体替换建议、SHA-256 收敛与契约校验流程，不代表任何正式评测案例或答案。
-
-## 1. Exact CLI Invocation Pipeline (与脚本 100% 一致，自动发现主 `.tex`)
+> 合成示例，非正式评测答案。
 
 ```bash
-# 1. 环境与字体探测（Mode A 写作前可不传 --project-root；工程就绪后传 --project-root 自动发现主文件）
+# 1. 环境与主文件探测；从零写作前可以完全省略 --project-root。
 python3 /skills/weekly-skill/scripts/latex_build_and_audit.py probe \
-  --project-root /app/work/project \
-  --out /app/work/probe.json
+  --project-root /app/work/project --out /app/work/probe.json
 
-# 2. 跨文件静态预检（自动发现主 .tex，兼容 IEEEtran/ACM/Springer/RevTeX/ctexart）
+# 2. 静态预检（自动发现主文件；有歧义时显式 --tex）。
 python3 /skills/weekly-skill/scripts/latex_build_and_audit.py static-audit \
-  --project-root /app/work/project \
-  --out /app/work/static_audit.json
+  --project-root /app/work/project --out /app/work/static_audit.json
 
-# 3. 隔离式多遍 SHA-256 收敛编译 + 自动字体/溢出修复提示 + PNG 渲染
+# 3. 隔离多遍构建 + PDF 字体/bbox/Overfull/PNG 审计。
 python3 /skills/weekly-skill/scripts/latex_build_and_audit.py build \
-  --project-root /app/work/project \
-  --out-dir /app/output \
-  --preview-dir /app/output/previews \
-  --engine auto \
-  --bib auto \
-  --max-passes 6 \
-  --timeout 180 \
-  --report /app/work/build_report.json
+  --project-root /app/work/project --out-dir /app/output \
+  --preview-dir /app/output/previews --report /app/work/build_report.json
 
-# 4. (按需) 独立解析 .log/.blg 根因与 CJK 字体建议
-python3 /skills/weekly-skill/scripts/latex_build_and_audit.py parse-log \
-  --log /app/output/main.log \
-  --out /app/work/log_diag.json
+# 按需独立复查既有 PDF；正常流程不需要额外执行。
+python3 /skills/weekly-skill/scripts/latex_build_and_audit.py pdf-audit \
+  --pdf /app/output/main.pdf --log /app/output/main.log \
+  --preview-dir /app/output/previews --render-previews \
+  --report /app/work/pdf_audit.json
 
-# 5. Harbor 输出契约校验
+# 4. 最终契约校验。
 python3 /skills/weekly-skill/scripts/verify_contract.py \
-  /input/case.json \
-  /app/output/result.json
+  /input/case.json /app/output/result.json
 ```
 
-*(单文件场景亦可直接传 `--tex /app/work/project/paper.tex` 替代 `--project-root`。)*
+构建返回 `passed=true/status=converged` 只代表严格构建门禁已通过；`pdf_audit.passed=true` 只代表已执行的字体/bbox/Overfull/PNG 技术检查未发现问题。两者都不能替代 Agent 看图和核对科学语义。
 
-## 2. Illustrative Build & Auto-Fix Diagnostic JSON Output (示例输出 — 非正式评测答案)
+示例结构：
 
 ```json
 {
   "passed": true,
   "status": "converged",
   "converged": true,
-  "timed_out": false,
-  "main_tex": "main.tex",
-  "engine": "xelatex",
-  "bib_tool": "bibtex",
-  "pass_count": 3,
-  "source_sha256": "example_sha256_of_tex_and_bib_sources",
+  "last_tex_returncode": 0,
+  "blocking_reasons": [],
   "pdf_created": true,
-  "pdf_sha256": "example_sha256_of_compiled_pdf",
-  "pdf_page_count": 4,
-  "max_overfull_pt": 0.0,
-  "overfull_locations": [],
-  "suggested_cjk_font_replacement": null,
-  "auto_fix_hints": [],
-  "preview_status": "rendered_pdftoppm",
-  "previews": ["page-1.png", "page-2.png", "page-3.png", "page-4.png"],
-  "diagnostics": {
+  "pdf_audit": {
+    "status": "completed",
     "passed": true,
-    "root_cause_errors": [],
-    "cascade_errors": [],
-    "suppressed_noise_count": 2,
-    "warnings": {
-      "overfull_hbox_count": 0,
-      "max_overfull_pt": 0.0,
-      "undefined_citations": [],
-      "undefined_references": [],
-      "missing_characters_count": 0,
-      "rerun_needed": false
-    }
+    "font_check": {"status": "completed", "unembedded_fonts": [], "type3_fonts": []},
+    "text_bbox_check": {"status": "completed", "out_of_page_word_count": 0},
+    "preview_check": {"status": "inspected", "usable": true}
   }
 }
 ```
+
+即使 `out_of_page_word_count=0`，仍要检查 Overfull 和渲染图；完全离页文字可能不会返回词框。

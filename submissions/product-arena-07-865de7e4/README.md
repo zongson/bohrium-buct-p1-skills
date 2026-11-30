@@ -1,41 +1,39 @@
-# Writing-13: `writing-latex-compiler` (V4)
+# Writing-13 V5：LaTeX 写作、严格编译与 PDF 审计
 
-双模式学术 LaTeX 出版级写作、自动主文件发现、期刊模板容错静态审计、容器韧性排错与隔离多遍 SHA-256 收敛编译 Skill（面向 Harbor 评测与科研日常 LaTeX 写作/维护）。
+这是基于 V4 的标准 Skill 资源目录：双模式 LaTeX 写作/修复、自动主文件发现、期刊模板容错、隔离多遍编译，以及严格成功判定和真实 PDF 审计。仅使用 Python 标准库，不依赖任何会话 scratch 路径。
 
-## 核心能力与 V4 升级亮点
+## V5 功能
 
-综合参考 `James-Yu/LaTeX-Workshop`（文件栈 `.log`/`.blg` 解析与魔术注释优先级）、`WGUNDERWOOD/tex-fmt`、`chktex` 及 `bahayonghang/academic-writing-skills`（多文件溯源与视觉预览门禁），在 V4 中重构为**写作 + 编译双模式**零第三方依赖工程闭环：
+1. **关闭 P0 假成功**：`passed` 同时约束最后一遍 TeX 返回码、BibTeX/Biber 返回码、根因错误、收敛、未定义引用/引文、缺字与超时；失败 PDF 仅用于取证。
+2. **确定根因后停止无效重跑**：fatal root error 在日志落盘后终止，保留 PDF/log/PNG；正常工程仍执行多遍辅助文件哈希闭环。
+3. **Windows/发行版诊断**：支持带盘符的 `file:line` 错误；识别过旧 `expl3/fontspec`，与真正缺字体建议分流。
+4. **真实 PDF 审计**：实际调用 `pdffonts`、`pdftotext -bbox-layout` 和 `pdftoppm`，报告未嵌入/Type 3、越界词框、Overfull 与 PNG 可用性。
+5. **预览防旧文件污染**：先在新临时目录渲染并检查子进程 rc，再复制本次 PNG，校验签名/IHDR/尺寸；无工具或失败均明确降级。
+6. **状态独立**：`build passed/status` 与 `pdf_audit passed/status` 不互相覆盖。`bbox=0` 或 PNG 文件有效不等于视觉内容合格。
 
-1. **双模式覆盖（Mode A 从零出版级写作 + Mode B 已有工程排错编译）**：
-   - `SKILL.md` 与 `references/latex_diagnostics_and_recipes.md` 内置出版级写作手册：抗溢出三线表（`booktabs` + `tabularx` / `\resizebox`）、规范数学与单位（`amsmath` + `siunitx`）、容器安全中英导言区（`ctexart` / `xeCJK` 禁 `inputenc`）及交叉引用/参考文献卫生。
-2. **自动主 `.tex` 发现（`--tex` 全程可选）**：
-   - `probe`、`static-audit`、`build` 均支持仅传 `--project-root` 自动定位含 `\documentclass` + `\begin{document}` 的主文件（优先 `main.tex`/`paper.tex`/`manuscript.tex`，自动排除纯 `\input` 章节片段与 `subfiles` 子文件），单文件与子目录工程无缝通用。
-3. **容器字体/宏包韧性与自动修复提示 (`auto_fix_hints` & `suggested_cjk_font_replacement`)**：
-   - 遇 XeLaTeX/fontspec 缺失中文字体时，自动查询 `fc-list :lang=zh` 并在 JSON 报告中给出推荐已安装字体与 `\setCJKmainfont{...}` 替换代码；遇宽表溢出自动报告 `max_overfull_pt` 与精确溢出源码行号（`overfull_locations[]`），且即使含告警仍完整保留 `.pdf`、`.log` 与 PNG 预览图。
-4. **期刊模板容错静态审计 (`static-audit`)**：
-   - 严格区分阻塞性 `error`（环境失配、`cleveref` 早于 `hyperref`、`xeCJK`+`inputenc`、缺图、`tabular` 列溢出、数学定界符失衡、重复 `\label`）与非阻塞 `warning`，兼容 `IEEEtran`、`acmart`、`llncs`、`revtex4-2`、`ctexart`、自定义 `\newcolumntype`、表内嵌套数学环境与内联 `\bibitem`。
-5. **隔离多遍 SHA-256 收敛编译 + 契约验收 (`build` & `verify_contract.py`)**：
-   - 在隔离临时目录安全构建（`-no-shell-escape`），基于 `.aux`/`.bbl`/`.toc`/`.out` 的 SHA-256 哈希稳定完成多遍收敛并渲染 PNG 预览，交付前通过 `verify_contract.py` 递归校验 `/app/output/result.json`。
+## 标准目录
 
-## 环境与依赖
+- `SKILL.md`：Agent 执行入口与最少命令流程。
+- `scripts/latex_build_and_audit.py`：`probe/static-audit/parse-log/pdf-audit/build` 及内置自检。
+- `scripts/verify_contract.py`：Harbor `output_contract` 与 `case_id` 校验。
+- `references/field_checklist.md`：最终状态、视觉与语义核对卡。
+- `references/latex_diagnostics_and_recipes.md`：写作/诊断配方。
+- `examples/minimal_example.md`：合成最小调用示例。
 
-- **Python 脚本依赖**：Python 3.9+ 标准库（零第三方 `pip` 依赖）。
-- **可选系统工具**（容器内按可用性自动探测与降级）：TeX Live / MiKTeX（`xelatex` / `pdflatex` / `lualatex` / `bibtex` / `biber`）、`pdftoppm`（`poppler-utils`）、`fc-list`（`fontconfig`）、`chktex`。
+## 环境与降级
 
-## 目录结构
+- Python 3.9+ 标准库，无第三方 `pip` 依赖。
+- TeX Live/MiKTeX：`xelatex/pdflatex/lualatex`，按需 `bibtex/biber`。
+- Poppler：`pdftoppm/pdffonts/pdftotext/pdfinfo`；`fc-list` 用于 CJK 字体探测。
+- 缺编译器时 `status=compiler_unavailable`；缺 Poppler 时 PDF 审计为 `partial`，不伪报成功。
 
-- `SKILL.md`：双模式 Agent 执行入口规范、出版级写作手册与端到端 SOP
-- `scripts/latex_build_and_audit.py`：核心 CLI（自动主文件发现 + `probe` / `static-audit` / `parse-log` / `build` / `--self-test`）
-- `scripts/verify_contract.py`：Harbor `output_contract` 递归校验器
-- `references/field_checklist.md`：边界现场核对卡
-- `references/latex_diagnostics_and_recipes.md`：出版级写作配方、宏包顺序黄金法则与根因/级联日志对照表
-- `examples/minimal_example.md`：合成最小调用示例（示例 — 非正式评测答案）
+## 验证
 
-## 快速自检
+在 Skill 根目录可运行内置自测：
 
 ```bash
 python3 -B scripts/latex_build_and_audit.py --self-test
 python3 -B scripts/verify_contract.py --self-test
 ```
 
-两项自检均无需本机安装 TeX Live 即可独立运行并通过。
+自测只覆盖确定性逻辑，不执行真实工程的 TeX/Poppler 构建。实际交付仍须按 `SKILL.md` 完成构建、PDF 技术审计、逐页视觉检查与语义复核。

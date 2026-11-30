@@ -1,80 +1,69 @@
-# Publication-Grade LaTeX Authoring Recipes, Load-Order Rules & Diagnostics (`writing-latex-compiler` V4)
+# Writing-13 V5：LaTeX 写作配方、诊断与审计边界
 
-## 1. Publication-Grade Authoring Playbook (Copy-Ready Recipes)
+## 1. 抗溢出表格
 
-### A. Anti-Overflow Tables (`booktabs` + `tabularx` / `\resizebox`)
 ```latex
 \begin{table}[htbp]
   \centering
-  \caption{Summary of experimental results across matched budgets.}
-  \label{tab:results}
-  \small
-  \setlength{\tabcolsep}{4pt}
+  \caption{Summary of matched-budget results.}\label{tab:results}
+  \small\setlength{\tabcolsep}{4pt}
   \begin{tabularx}{\linewidth}{l X c c}
     \toprule
-    Method & Configuration Summary & Accuracy (\%) & Latency (ms) \\
+    Method & Configuration & Accuracy (\%) & Latency (ms) \\
     \midrule
-    Baseline & Default schedule, 50 epochs & 88.4 $\pm$ 0.3 & 14.2 \\
-    Proposed & Matched budget, 50 epochs & \textbf{91.2 $\pm$ 0.2} & 13.8 \\
+    Baseline & Default schedule & 88.4 $\pm$ 0.3 & 14.2 \\
+    Proposed & Matched budget & \textbf{91.2 $\pm$ 0.2} & 13.8 \\
     \bottomrule
   \end{tabularx}
 \end{table}
 ```
-- For wide numerical tables with many fixed columns (`l *{8}{c}`), wrap `tabular` inside `\resizebox{\linewidth}{!}{...}` so `Overfull \hbox` stays at `0pt`.
-- Never use vertical rules (`|`) with `booktabs`.
 
-### B. Clean Math & Physical Units (`amsmath` + `siunitx`)
-```latex
-\begin{align}
-  \mathcal{L}(\theta) &= \frac{1}{N}\sum_{i=1}^{N} \ell\!\left(f_\theta(x_i), y_i\right)
-    + \lambda \|\theta\|_2^2, \label{eq:loss} \\
-  \mathrm{SNR}_{\mathrm{dB}} &= 10 \log_{10}\!\left(\frac{P_{\mathrm{sig}}}{P_{\mathrm{noise}}}\right). \label{eq:snr}
-\end{align}
-```
-- Use `\SI{6}{s}` / `\qty{6000}{ms}` (with `siunitx`) or upright `\mathrm{...}` (`6\,\mathrm{s}`) for units and text subscripts; use `cases` for piecewise functions; never use obsolete `eqnarray` or bare `$$...$$`.
+优先 `booktabs + tabularx/longtable`，使用合理的 X/p 列宽、短表头、拆表/续表和局部列间距调整。不要把 `\resizebox{\linewidth}{!}{...}` 当通用修复；整体缩小会造成不可读小字。修改后务必复看 Overfull 和 PNG。
 
-### C. Container-Safe Chinese / Bilingual Preamble (XeLaTeX)
+## 2. 数学、单位与中文导言区
+
+- 使用 `amsmath` 的 `align/split/cases`，避免 `eqnarray` 和裸 `$$...$$`；长公式先分行。
+- 使用 `siunitx` 或 `\mathrm{...}` 表示单位，不把单位写成数学斜体单词。
+
 ```latex
 % !TEX program = xelatex
 \documentclass[UTF8]{ctexart}
 \usepackage{amsmath,amssymb,graphicx,booktabs,tabularx,siunitx}
 \usepackage{hyperref}
 \usepackage{cleveref}
-% If explicit CJK font is needed, pick a family confirmed by `probe` (cjk_fonts.samples):
-% \setCJKmainfont{Noto Serif CJK SC}
+% 显式字体只能从 probe 已确认可用的 family 中选择。
 ```
-- **Mutual exclusion**: NEVER load `inputenc` (and avoid `fontenc`) alongside `ctex`, `xeCJK`, or `fontspec` under XeLaTeX/LuaLaTeX.
-- If a container reports `Package fontspec Error: The font "SimSun" cannot be found`, switch to `suggested_cjk_font_replacement.latex_snippet` from `build_report.json` or `\documentclass[fontset=fandol]{ctexart}`.
 
-### D. Cross-Reference, Figure & Bibliography Hygiene
-- Place `\label{tab:...}` / `\label{fig:...}` **strictly after** `\caption{...}` (never before `\caption`).
-- Preamble load order:
-  1. Core packages: `amsmath`, `amssymb`, `graphicx`, `booktabs`, `tabularx`, `siunitx`, `xcolor`, `microtype`.
-  2. Pre-`hyperref`: `float`, `algorithm`, `algorithm2e`, `subcaption`, `natbib`, `biblatex`.
-  3. `hyperref`.
-  4. Post-`hyperref`: `cleveref`, `glossaries`.
-- For conflicting package options (e.g., `xcolor` in journal classes like `IEEEtran` or `acmart`), pass `\PassOptionsToPackage{dvipsnames}{xcolor}` before `\documentclass`.
+不要在 XeLaTeX/LuaLaTeX 的 `ctex/xeCJK/fontspec` 组合中加载 `inputenc`。若日志为过旧 `expl3/fontspec`，优先更新支持包并刷新格式文件，而非换合法模板。
 
----
+## 3. 引用与宏包卫生
 
-## 2. Root-Cause vs. Cascade `.log` Diagnosis
+- `\label` 放在 `\caption` 后；`cleveref` 放在 `hyperref` 后。
+- `.bib` 或 `\bibitem` 键必须与 `\cite` 精确匹配；跨外部 `xr` 关系无法静态确证时保留 warning 并最终构建验证。
+- 主文件自动发现只辅助定位；多个强候选时使用 `% !TEX root` 或显式 `--tex`。
 
-| Log Pattern | Classification | Typical Root Fix |
-|---|---|---|
-| `Package fontspec Error: The font "SimSun" cannot be found` | `root_cause` + `suggested_cjk_font_replacement` | Replace with container-installed font from `suggested_cjk_font_replacement` (`Noto Serif CJK SC` / `FandolSong`) or `ctexart` with `fontset=fandol` |
-| `sections/s1.tex:42: Undefined control sequence \midrule` | `root_cause` | Load missing `booktabs` package or fix macro typo at `sections/s1.tex:42` |
-| `Missing $ inserted` / `Display math should end with $$` | `root_cause` | Escape raw `_` / `^` in prose or close unmatched `$` / `\[...\]` |
-| `LaTeX Error: Environment foo undefined` | `root_cause` | Load defining package or fix `\begin{...}` name |
-| `Extra alignment tab has been changed to \cr` | `root_cause` | Fix row `&` count exceeding `tabular`/`tabularx` column spec (remember `\&` for literal ampersands) |
-| `Emergency stop.` / `Fatal error occurred, no output PDF` | `cascade` | Symptom only — fix earliest `root_cause` above it |
-| `Too many }'s` / `Missing \endgroup` / `Ended by \end{document}` | `cascade` (after root error) | Fix earliest unclosed `{` or `\begin{...}` |
-| `File 'biblatex.cfg' not found` / `Package biblatex Info:` / `No file *.bbl.` | `suppressed_noise` | Harmless first-pass or optional-config noise; suppressed automatically |
-| `Overfull \hbox (18.4pt too wide) in paragraph at lines 20--22` | `layout_warning` (`overfull_locations`) | Replace rigid `tabular` with `tabularx{\linewidth}{...}`/`\resizebox{\linewidth}{!}` or break long equation/URL |
-| `Missing character: There is no ... in font` | `font_warning` + `suggested_cjk_font_replacement` | Switch to `xelatex` + installed CJK/Unicode font from `probe` / `suggested_cjk_font_replacement` |
+## 4. 根因而非级联
 
----
+| 证据 | 分类与处理 |
+|---|---|
+| `file.tex:42: Undefined control sequence` | 根因；定位文件/行并修复宏或包。Windows 盘符路径须完整保留。 |
+| `Package fontspec Error: The font ... cannot be found` | 真正缺字体；从 probe 已安装 family 中选择替代。 |
+| `Support package 'expl3' too old` / `fontspec too old` | 发行版根因；先更新包/格式，勿误导为换字体。 |
+| `Missing character: There is no ...` | 阻断构建；检查字体与 PDF，不能因 PDF 存在而忽略。 |
+| `Emergency stop` / `Fatal error` | 常为级联；优先处理更早根因。 |
+| `Overfull \\hbox` | 独立版式风险；重排宽度、断行并视觉复核。 |
+| `Citation/Reference ... undefined` | 第一遍可触发 rerun；末遍仍存在则阻断。 |
 
-## 3. True Multi-Pass Convergence Criteria (`build`)
-- **Auto-Master Discovery**: Pass `--project-root /app/work/project` (with `--tex` optional); `build` automatically discovers the master `.tex` containing `\documentclass` + `\begin{document}` while excluding `\input`-only chapter fragments and `subfiles` children.
-- **BibTeX / BibLaTeX**: `engine` -> `bibtex`/`biber` (triggered automatically from `.aux`/`.bcf`) -> repeat `engine` until `.aux`/`.bbl`/`.toc`/`.out` SHA-256 hashes stabilize AND `.log` has zero rerun signals.
-- Always compiles with `-no-shell-escape -interaction=nonstopmode -file-line-error` inside an isolated temporary workspace preserving relative paths.
+根因字段、`cascade_errors` 和 `blocking_reasons` 分开。日志截断文件名时保留 raw 值，不虚构精确映射。
+
+## 5. 真正收敛与成功
+
+构建须同时满足：PDF 创建、末遍 TeX rc=0、文献后端 rc=0、无根因错误、aux/bbl/toc/out 哈希稳定、无 rerun、无未定义引用/引文、无缺字、无超时。确定性 fatal 根因可在一遍后停止；正常 BibTeX/Biber 与多遍闭环不能省略。
+
+## 6. PDF 审计语义
+
+- `pdffonts`：未嵌入字体与 Type 3 是独立风险。
+- `pdftotext -bbox-layout`：越界词框有价值，但完全离页文字可能被 Poppler 省略；零越界不证明无裁切。
+- `pdftoppm`：检查 rc，使用全新临时目录并校验 PNG；旧图不能补成功。
+- 无工具为 `partial/*_unavailable`，渲染失败为 `failed/render_failed`。
+- 构建成功与 PDF 技术审计通过仍是不同结论，最后必须人工/Agent 视觉与语义复核。

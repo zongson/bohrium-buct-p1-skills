@@ -1,65 +1,43 @@
-# Reading-15: Literature Knowledge Graph Builder (`reading-literature-kg` v4.0)
+# Reading-15 V5：双篇证据知识图谱构建
 
-Evidence-grounded, zero-dependency multi-paper scientific literature knowledge graph Skill designed for Harbor Reading-15 (`product-arena-10-760d1a0b`).
+从 JATS/JSON/XML/Markdown 真实材料构建双篇证据知识图谱，支持条件级对齐、逐锚点接地、四模式真实查询、闭世界审计与 GraphML/JSON 导出。Python 3.10+ 标准库，无第三方运行依赖。
 
-## Architecture & V4 Breakthrough Upgrades
+## V5 功能
 
-Synthesizes proven graph-engineering mechanisms from `HKUDS/LightRAG`, `microsoft/graphrag`, and `Future-House/paper-qa`, engineered for minimal agent turn overhead and maximum grounding precision:
+| 能力 | 输出/门禁 | 边界 |
+|---|---|---|
+| 一步双篇入库 | `independent_paper_count`、`duplicate_format_groups`、`identity_warnings` | DOI/hash 是身份线索，最终语义身份仍需复核 |
+| 两轮抽取共享候选 | `cross_paper_shared_candidate_entities`：规范化词面、原表面形、逐独立 source 证据 | 词面召回而非 NER，不自动合并 |
+| 逐锚点接地 | 每条节点证据独立核名/别名，拒绝跨篇证据洗涤 | 50–75% 近似仅 REVIEW |
+| 更强闭世界与溯源 | DOI URL 规范化、重复 ID、JATS 定位类型、数值错引硬错 | 不检查任意自然语言事实的全部真值 |
+| 源内冲突处置 | 显式 Finding 槽位同条件异值要求成对 `conflict_kept_separate + contradicts` | 已保留冲突 REVIEW rc=0；不同条件不算冲突 |
+| 查询真实性 | compare/path/neighborhood/alias 或 verify_relation 四模式自动执行和 write-back；审计拒绝空壳及畸形结果 | 结构证据不等于模型阅读行为的密码学证明 |
+| 可复核导出 | JSON + GraphML 节点/边/锚点/证据 JSON | 不补造 PDF 页、图像或附件数据 |
 
-- **Direct-on-Output Flexible KG Extraction**: `align`, `query`, and `audit` accept EITHER standalone `kg.json` OR `/app/output/result.json` directly — auto-unwrapping `knowledge_graph`/`graph`/`kg`/root objects and normalizing common aliases (`nodes`/`entities`, `edges`/`relations`/`triples`, `alignment_decisions`/`alignments`/`entity_alignment`, `queries`/`query_results`). Eliminates multi-turn schema-rewriting tax.
-- **Smart Normalized Entity-Mention Grounding (`kg_engine.py audit`)**: Normalizes hyphens, punctuation, Greek symbols (`α↔alpha`, `β↔beta`, `μ↔mu`), subscripts/superscripts (`CO₂↔CO2`), English singular/plural forms, and paper-scope suffixes (`(Paper 1)`, `[primary]`):
-  - Substring match or `>= 75%` core content token overlap → **PASS**
-  - `50% <= overlap < 75%` → **`REVIEW_WARN: partial_mention_match`** (never hard-blocks valid normalized concept labels)
-  - `< 50%` overlap → **`HARD_ERROR: unmentioned_hallucinated_node`** (strictly blocks true hallucinations)
-- **1-Command Automatic Query Execution (`kg_engine.py query --auto --write-back`)**: Automatically executes 4 real deterministic, evidence-backed queries with zero manual `query_specs.json` friction:
-  - `Q1` (`compare`): Cross-paper comparison on the top shared/aligned concept across Paper 1 vs Paper 2 preserving distinct conditions & metrics
-  - `Q2` (`path`): Longest/most informative multi-hop evidence path (`Material`/`Method` → `Metric`/`Finding`)
-  - `Q3` (`neighborhood`): Highest-degree hub entity neighborhood with verbatim `evidence_quotes`
-  - `Q4` (`alias` or `verify_relation`): Explicit cross-paper homonym/ambiguity check (`status: "ambiguous"`) OR unsupported cross-paper relation probe (`status: "indeterminate"`)
-  - Custom `--queries <file>` supporting all 5 modes (`compare`, `path`, `neighborhood`, `verify_relation`, `alias`) remains fully supported.
-- **Preserved Core Invariants**: Schema-adaptive recursive ingestion (`corpus-manifest.json`, nested JSON, JATS XML, `.md`/`.txt`), strict Paper-1→Paper-2 DOI/title/author isolation (`metadata_contamination`), zero fabricated PDF page locators on JATS-only corpora (`fabricated_pdf_page`), same-paper multi-format duplicate guard (`duplicate_format_groups`), closed-world endpoints (zero self-loops/dangling edges), `merge` + `do_not_merge` alignment audit, rich GraphML (`source_ids` & `evidence_anchors`) + JSON export, and recursive Harbor `verify_contract.py`.
-
-## Directory Layout
-
-```text
-product-arena-10-760d1a0b/
-├── SKILL.md                                    # Agent entry point (V4 crisp 3-step direct pipeline)
-├── README.md                                   # Architecture, V4 upgrades & CLI overview
-├── scripts/
-│   ├── kg_engine.py                            # Zero-dependency V4 ingest/align/query(--auto)/audit/export engine
-│   └── verify_contract.py                      # Recursive output_contract & case_id verifier
-├── references/
-│   ├── field_checklist.md                      # Boundary-trap checklist (script vs LLM responsibilities)
-│   └── kg_schema_and_alignment_rules.md        # Ontology, alignment matrix, JATS provenance & incremental rules
-└── examples/
-    └── minimal_example.md                      # Synthetic 2-paper V4 walkthrough (示例 — 非正式评测答案)
-```
-
-## Dependencies & Self-Tests
-
-- **Runtime**: Python 3.10+ standard library only (zero third-party packages).
-- **Standalone verification**:
-  ```bash
-  python3 -B scripts/kg_engine.py --self-test
-  python3 -B scripts/verify_contract.py --self-test
-  ```
-
-## Quick 3-Step Direct CLI Reference
+## 最小命令
 
 ```bash
-# Step 1: Ingest multi-paper corpus with strict metadata isolation
 python3 -B scripts/kg_engine.py ingest --input-dir /input --out /app/work/corpus_index.json
-
-# Step 2: Run alignment check + 4 automatic deterministic queries directly on /app/output/result.json
-python3 -B scripts/kg_engine.py align --kg /app/output/result.json --corpus /app/work/corpus_index.json --out /app/work/alignment_candidates.json
 python3 -B scripts/kg_engine.py query --kg /app/output/result.json --auto --out /app/work/query_results.json --write-back
-
-# Step 3: Full-graph grounding & provenance audit + GraphML/JSON export + Harbor contract gate
 python3 -B scripts/kg_engine.py audit --corpus /app/work/corpus_index.json --kg /app/output/result.json --case /input/case.json --out-graphml /app/output/knowledge_graph.graphml --out-json /app/output/knowledge_graph.json --report /app/work/audit_report.json
 python3 -B scripts/verify_contract.py /input/case.json /app/output/result.json
 ```
 
-## Scope & Limitations
+`result.json` 可直接包含根级 `papers/alignment_decisions/queries` 与 `knowledge_graph.entities/relations`；也支持 V4 的 `nodes/edges` 及常见别名根对象。默认路径不要求 `kg_draft.json` 或 `query_specs.json`。
 
-- Does not OCR figure pixels or infer missing numerical values from unprovided supplementary files; such items are explicitly flagged in `uncertainty`.
-- Semantic judgment on whether two cross-paper terms share an identical physical specimen or experimental setup remains the Agent's responsibility, backed by `kg_engine.py align` and `audit`.
+## 依赖、限制与复用
+
+运行仅需 Python 3.10+ 标准库，不执行用户代码或静默联网安装。共享候选是确定性词面召回，不是 NER；实体同一性、关系方向、条件可比性、冲突与因果归属仍须阅读证据后裁定。JATS-only 输入不得推断 PDF 页码，缺失图像、附件或实验值不得补造。
+
+复用时直接维护 `/app/output/result.json`，保留原 `case_id`、契约具名字段与诚实状态，不把同篇多格式当成跨篇证据。增量更新应保留既有 ID、逐条追加证据并记录 `change_records`，再重跑查询、审计、导出和契约终检。rc=0 只说明确定性检查未发现阻断问题，不代表科学语义或正式评测结果。
+
+## 验证
+
+在 Skill 根目录可运行内置自测：
+
+```bash
+python3 -B scripts/kg_engine.py --self-test
+python3 -B scripts/verify_contract.py --self-test
+```
+
+自测只覆盖引擎和契约器的确定性逻辑，不是正式案例答案、预生成提交物或平台分数证据。

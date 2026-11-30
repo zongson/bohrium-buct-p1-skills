@@ -1,12 +1,12 @@
-# Minimal Invocation Example — Reading-01 (`reading-pdf-parser` v4.0)
+# Reading-01 V5：Minimal PDF Parsing Invocation Example
 
-> **示例 — 非正式评测答案（Synthetic Example — NOT an Official Evaluation Answer）**：以下为用于演示 V4 三步契约优先流程、逐页覆盖率对账与可选 `--structure` 校验的最小合成样例，不代表任何正式评测案例答案。
+> **示例 — 非正式评测答案（Synthetic Example — NOT an Official Evaluation Answer）**：以下为用于演示 V5 三步契约优先流程、逐页覆盖率对账与可选 `--structure` 校验的最小合成样例，不代表任何正式评测案例答案。
 
 ## 1. Synthetic Input (`/input/case.json`)
 
 ```json
 {
-  "case_id": "demo-reading01-v4",
+  "case_id": "demo-reading01-v5",
   "input_files": ["demo_2col_booktabs.pdf"],
   "output_contract": {
     "type": "object",
@@ -18,7 +18,7 @@
 }
 ```
 
-## 2. V4 Three-Step Invocation
+## 2. V5 Three-Step Invocation
 
 ```bash
 # Step 1: Probe runtime backends & per-page health
@@ -32,6 +32,8 @@ python3 -B /skills/weekly-skill/scripts/pdf_parser_toolkit.py parse \
   --mode auto \
   --out-json /app/work/document_structure.json \
   --out-md /app/output/parsed_document.md
+# 同一命令默认额外生成 /app/work/layout_quality_report.md；
+# 含逐页覆盖、低覆盖、跨页表和公式/字体/几何异常。
 
 # Step 2b: Render ONLY flagged suspect pages (low_coverage_pages / continues_prev / OCR pages)
 python3 -B /skills/weekly-skill/scripts/pdf_parser_toolkit.py render \
@@ -58,7 +60,7 @@ python3 -B /skills/weekly-skill/scripts/verify_contract.py \
 
 ```json
 {
-  "case_id": "demo-reading01-v4",
+  "case_id": "demo-reading01-v5",
   "status": "completed",
   "sections": [
     {"section_id": "sec_1", "level": 2, "number": "1", "title": "Introduction", "page": 1, "block_id": "p1_b02"}

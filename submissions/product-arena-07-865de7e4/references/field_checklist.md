@@ -1,15 +1,28 @@
-# 边界现场核对卡 — Writing-13 V4（双模式写作/排错、自动主文件发现、容器字体与视觉巡检）
+# Writing-13 V5：LaTeX 交付边界核对卡
 
-- **典型陷阱（虚构示意）**：
-  1. 从零写 LaTeX 时直接用死板 `tabular` 导致宽表严重溢出页边，或把 `\label` 写在 `\caption` 前导致引用编号错乱，或在 XeLaTeX 中误加 `\usepackage[utf8]{inputenc}`。
-  2. 容器内未安装 Windows/macOS 专有中文字体（如 `SimSun`、`STSong`），导致 XeLaTeX 报 `Package fontspec Error: The font ... cannot be found`。
-  3. 工程主文件命名各异（`main.tex`、`paper.tex`、`manuscript.tex` 或位于子目录），或使用 `IEEEtran`/`acmart`/`revtex4-2` 等期刊模板自定义 `\newcolumntype` 与内联 `\bibitem`。
-  4. 编译退出码为 0 但只编了一遍留下 `[?]`/`??`，或正文公式/表格数值与原始输入材料不符。
-- **脚本自动处理（`scripts/latex_build_and_audit.py` V4）**：
-  1. **自动主文件发现**：`probe`、`static-audit`、`build` 的 `--tex` 均可选；传入 `--project-root` 即可自动定位含 `\documentclass` + `\begin{document}` 的主文件（自动排除纯 `\input` 章节片段与 `subfiles` 子文件）。
-  2. **期刊模板容错静态审计 (`static-audit`)**：严格拦截 `error`（环境失配、`cleveref` 早于 `hyperref`、`xeCJK`/`ctex` 混用 `inputenc`、缺图、`tabular` 列溢出、数学定界符失衡、重复 `\label`），同时兼容 `IEEEtran`/`acmart`/`llncs`/`revtex4-2`/`ctexart`、自定义 `\newcolumntype`、表内嵌套 `cases`/`matrix` 与内联 `\bibitem`。
-  3. **容器韧性构建 (`build`)**：隔离临时目录多遍 SHA-256 收敛编译；遇缺字体自动查 `fc-list :lang=zh` 输出 `suggested_cjk_font_replacement` 与 `auto_fix_hints[]`；即使有告警或 Overfull 仍完整导出 `.pdf`、`.log`、PNG 预览及 `max_overfull_pt` + `overfull_locations[]`。
-- **Agent 必须执行的视觉、语义与契约裁定**：
-  1. 查看渲染 PNG 并对照 `max_overfull_pt` 与 `overfull_locations[]` 确认无宽表裁切、无公式溢出、无中文缺字。
-  2. 编译返回 0 不等于语义正确，须逐项核对公式符号、表格数值、单位与原始输入完全一致。
-  3. 最终交付前运行 `scripts/verify_contract.py /input/case.json /app/output/result.json` 校验契约。
+## A. 真实输入与可编辑源码
+
+- 读取 `case.json/task.md/input` 全部材料；公式、数值、单位和参考文献必须回溯真实来源。
+- 最终保留 `.tex/.bib` 与本地图片/模板资源；不能只交 PDF/PNG。
+- 自动发现的主文件必须核对；有歧义时显式 `--tex`，不要按字典序猜。
+
+## B. 静态与构建独立判定
+
+- 静态 `error` 仅用于确证硬错误；未决引用可为 warning，但最终 build 仍阻断。
+- `pdf_created=true`、辅助文件哈希稳定或 CLI rc=0 单独都不能证明成功。
+- 核对 `last_tex_returncode`、文献后端 rc、`root_cause_errors`、`undefined_references/citations`、`missing_characters_count`、超时与 rerun。
+- 状态必须是构建结果与 `pdf_audit` 两组字段；失败 PDF/PNG 只能取证。
+
+## C. 字体、版式与预览
+
+- 运行 `pdffonts`，核对未嵌入与 Type 3；支持包过旧时先更新发行版，不能把所有缺字都归因于字体选择。
+- 查看 `max_overfull_pt/overfull_locations`，同时注意日志行号不保证精确映射。
+- 阅读 bbox 结果：越界词框是确定性告警；`bbox=0` 不排除 Poppler 省略完全离页文字。
+- 预览必须是本次新生成且通过 PNG 签名/IHDR/正尺寸检查。工具缺失为 partial，渲染 rc 非零为 failed。
+- **Agent 必须看图**：宽表/公式裁切、中文缺字、空白页、异常小字和 `[?]/??`；PNG 技术可用不等于视觉合格。
+
+## D. 交付与降级
+
+- 无编译器、无 Poppler、渲染失败都要保留结构化非成功状态，不编环境状态。
+- `result.json` 填写诚实的 `status/sources/uncertainty/change_records/build_provenance`。
+- 最后运行 `verify_contract.py /input/case.json /app/output/result.json`，并对照原契约做人工复核。

@@ -1,16 +1,12 @@
-# 边界现场核对卡 — Reading-01（覆盖率对账、脚注/题注保护、稀疏双栏与无框三线表 V4）
+# Reading-01 V5：版式复核卡
 
-- **典型失分陷阱（虚构示意）**：
-  1. 复杂排版/三线表去重/页眉页脚过滤静默丢弃了页底脚注（`* Corresponding author...`、`1 ...`、`† ...`）、边栏图注（`Fig. 2.` / `表 1`）、公式行 `(1)` 或正文续行，导致后续抽取缺关键条件或数值。
-  2. 某页左右仅有少量短行（稀疏双栏，如投稿日期与 DOI），误拆双栏顺序，或把表内文本重复混入正文。
-  3. 某页同时含原生文字与扫描插表/字体乱码，或跨页续表被误拆。
-- **脚本自动防线（`pdf_parser_toolkit.py` v4.0）**：
-  1. **逐页原生文本覆盖率对账（Coverage Reconciliation）**：每页将 `parsed_blocks + tables + marginalia` 的非空白字符及逐行内容与原始原生文本比对；凡 `coverage_ratio < 0.88`，自动记入 `low_coverage_pages[]`、列出精确 `missing_lines[]`，并默认追加 `block_type: "recovered_fallback"`（`needs_review: true` + 精确 `page`/`bbox`），确保零静默丢字。
-  2. **安全页眉/页脚过滤**：顶部/底部边缘行凡含**脚注标记（`1`, `*`, `†`, `注：`, `Corresponding author`）、图表题注（`Fig.`, `Table`, `图`, `表`）、公式编号 `(1)` 或正文续行**一律强制保留在正文中，只隔离真正复现页眉页脚与独立页码。
-  3. **稀疏双栏守卫 + 开放三线表恢复 + 非重叠 OCR**：要求左右栏均 ≥ 2 行、足够垂直跨度与重叠及清晰中缝才分栏；依次启用 `find_tables` → `booktabs_vector` → `whitespace_alignment` 并原子去重表内块；定向非重叠 OCR 覆盖保留 `garbled_provenance`。
-- **Agent 必须定向视觉裁定（仅针对标红页）**：
-  ```bash
-  python3 -B /skills/weekly-skill/scripts/pdf_parser_toolkit.py render \
-    --input /input/<target.pdf> --pages <low_cov_or_suspect_pages> --dpi 180 --out-dir /app/work/pages
-  ```
-  核对 `low_coverage_pages` 中的 `recovered_fallback` 块、合并单元格空位、负号、上下标、希腊字母及 `continues_prev: true` 跨页续表行边界；客观看不清处标注 `[UNREADABLE: pN bbox=...]` 并如实写入 `uncertainty`，最后跑完 `validate_output.py`（`--structure` 可选）与 `verify_contract.py`。
+- [ ] `probe.json` 中的后端状态来自实际探测；没有 tesseract 就明确 OCR 未完成，不能将 attempted 当 applied。
+- [ ] `page_coverage` 的页码恰为 `1..page_count`，扫描页是 `null/n/a`；低覆盖页逐行查看原 `text+bbox` 和回补。
+- [ ] 标题/摘要位于双栏之前，左栏全部先于右栏；稀疏投稿日期、DOI、作者单位仍按视觉行，不因左右位置强行分栏。
+- [ ] 页眉页脚仅在 `marginalia` 中隔离；`*`、`†`、编号脚注、图/表题注、公式编号和句子的边缘续行仍可从正文追溯。
+- [ ] 开放表没有要求竖线；核对表头、负号、上下标和空单元格。严格数值空白表的规则不能作为内容正确证明。
+- [ ] 跨页组核对连续页、上页表底/本页表顶、同列数；逐页 `source_table_id/source_row/page` 必须仍在。
+- [ ] `layout_quality_report.md` 中 formula/font/geometry 三清单逐项看；PUA/CID/U+FFFD 不直接当正常正文。
+- [ ] 仅对标红页 `render --pages ...`；PNG 产生后必须真实查看才可写视觉确认。本解析命令本身没有视觉模型。
+- [ ] 按 `/input/case.json` 逐字段组装 result.json，未报告、不可判断和材料冲突分别写清；运行 `validate_output.py` 与 `verify_contract.py`。
+- [ ] 不把自检或 rc=0 解释为科学语义、视觉质量或正式评测通过；所有标红疑点和未执行检查均如实披露。

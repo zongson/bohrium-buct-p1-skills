@@ -12,6 +12,7 @@ import shutil
 import subprocess
 import tempfile
 import time
+import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Any
 
@@ -70,7 +71,7 @@ PREFERRED_CJK_FONTS = (
 )
 
 # Log parsing patterns
-FILE_LINE_ERR_RE = re.compile(r"^([^\s:][^:\n]*\.(?:tex|sty|cls|bbl|aux)):(\d+):\s*(.+)$")
+FILE_LINE_ERR_RE = re.compile(r"^(.+?\.(?:tex|sty|cls|bbl|aux)):(\d+):\s*(.+)$")
 BANG_ERR_RE = re.compile(r"^!\s+(.+)$")
 OVERFULL_RE = re.compile(
     r"^(Overfull)\s+(\\[vh]box)\s+\(([0-9.]+)pt\s+too\s+(?:wide|high)\)(?:.*?\bat\s+lines?\s+(\d+(?:--\d+)?))?",
@@ -375,10 +376,10 @@ def _get_tool_version(tool_path: str, flag: str = "--version") -> str | None:
 
 
 def probe_env(tex_path: Path | None = None, project_root: Path | None = None) -> dict[str, Any]:
-    tool_names = ("latexmk", "xelatex", "pdflatex", "lualatex", "bibtex", "biber", "chktex", "pdftoppm", "gs", "fc-list", "pdfinfo")
+    tool_names = ("latexmk", "xelatex", "pdflatex", "lualatex", "bibtex", "biber", "chktex", "pdftoppm", "pdffonts", "pdftotext", "gs", "fc-list", "pdfinfo")
     tool_paths: dict[str, str | None] = {t: shutil.which(t) for t in tool_names}
     tool_versions: dict[str, str | None] = {}
-    for t in ("xelatex", "pdflatex", "lualatex", "latexmk", "bibtex", "biber", "chktex", "pdftoppm", "gs"):
+    for t in ("xelatex", "pdflatex", "lualatex", "latexmk", "bibtex", "biber", "chktex", "pdftoppm", "pdffonts", "pdftotext", "gs"):
         if tool_paths.get(t):
             tool_versions[t] = _get_tool_version(tool_paths[t])  # type: ignore[arg-type]
 
@@ -1067,12 +1068,19 @@ def build_font_and_fix_hints(
             if fname and fname not in missing_fonts:
                 missing_fonts.append(fname)
 
+    outdated_support = sorted(set(re.findall(r"Support package\s+[`']([^`']+)'?\s+too old", log_text, re.IGNORECASE)))
     has_cjk_font_issue = bool(missing_fonts) or (
-        diag.get("warnings", {}).get("missing_characters_count", 0) > 0
+        diag.get("warnings", {}).get("missing_characters_count", 0) > 0 and not outdated_support
     )
 
     suggested_cjk: dict[str, Any] | None = None
     auto_fix_hints: list[dict[str, Any]] = []
+    for pkg in outdated_support:
+        auto_fix_hints.append({
+            "category": "outdated_tex_distribution",
+            "package": pkg,
+            "action": f"Update TeX distribution package '{pkg}' and refresh format files before changing valid CJK source.",
+        })
 
     if has_cjk_font_issue:
         fams = available_cjk_fonts
@@ -1133,7 +1141,7 @@ def build_font_and_fix_hints(
             "category": "overfull_hbox",
             "max_overfull_pt": w["max_overfull_pt"],
             "offending_locations": offending[:8],
-            "action": "Wrap wide tables in tabularx{\\linewidth}{...} or \\resizebox{\\linewidth}{!}{...} with \\small\\setlength{\\tabcolsep}{4pt}; break long math with amsmath align/split.",
+            "action": "Rework widths with tabularx/longtable, abbreviate or split content, and break long math with amsmath align/split. Do not hide overflow with an illegible resizebox; verify the rendered PDF and Overfull hbox again.",
         })
 
     return suggested_cjk, auto_fix_hints
@@ -1355,6 +1363,243 @@ def _needs_bib_run(work_dir: Path, stem: str, bib_tool: str, log_diag: dict[str,
     return False
 
 
+def parse_pdffonts_output(text: str) -> dict[str, Any]:
+    """Parse real pdffonts rows from the right so multi-word font types are safe."""
+    rows: list[dict[str, Any]] = []
+    after_separator = False
+    for line in text.splitlines():
+        if line.strip().startswith("---"):
+            after_separator = True
+            continue
+        if not after_separator or not line.strip():
+            continue
+        parts = line.split()
+        if len(parts) < 8:
+            continue
+        try:
+            font_type = " ".join(parts[1:-6])
+            rows.append({
+                "name": parts[0],
+                "type": font_type,
+                "encoding": parts[-6],
+                "embedded": parts[-5].lower() == "yes",
+                "subset": parts[-4].lower() == "yes",
+                "unicode": parts[-3].lower() == "yes",
+            })
+        except (IndexError, AttributeError):
+            continue
+    return {
+        "font_count": len(rows),
+        "unembedded_fonts": [r["name"] for r in rows if not r["embedded"]],
+        "type3_fonts": [r["name"] for r in rows if r["type"].lower().replace(" ", "") == "type3"],
+        "fonts": rows,
+    }
+
+
+def parse_bbox_xhtml(text: str, tolerance_pt: float = 0.5) -> dict[str, Any]:
+    """Measure word boxes against pdftotext's actual PDF page box."""
+    root = ET.fromstring(text)
+    overflows: list[dict[str, Any]] = []
+    page_count = 0
+    word_count = 0
+    max_overhang_pt = 0.0
+
+    def local(tag: str) -> str:
+        return tag.rsplit("}", 1)[-1]
+
+    for page in (e for e in root.iter() if local(e.tag) == "page"):
+        page_count += 1
+        width = float(page.attrib["width"])
+        height = float(page.attrib["height"])
+        for word in (e for e in page.iter() if local(e.tag) == "word"):
+            word_count += 1
+            x0, y0 = float(word.attrib["xMin"]), float(word.attrib["yMin"])
+            x1, y1 = float(word.attrib["xMax"]), float(word.attrib["yMax"])
+            overhang = max(-x0, -y0, x1 - width, y1 - height, 0.0)
+            if overhang > tolerance_pt:
+                max_overhang_pt = max(max_overhang_pt, overhang)
+                overflows.append({
+                    "page": page_count,
+                    "text": "".join(word.itertext())[:100],
+                    "bbox_pt": [x0, y0, x1, y1],
+                    "page_box_pt": [0.0, 0.0, width, height],
+                    "overhang_pt": round(overhang, 3),
+                })
+    overflows.sort(key=lambda x: x["overhang_pt"], reverse=True)
+    return {
+        "page_count": page_count,
+        "word_count": word_count,
+        "out_of_page_word_count": len(overflows),
+        "max_overhang_pt": round(max_overhang_pt, 3),
+        "tolerance_pt": tolerance_pt,
+        "samples": overflows[:20],
+    }
+
+
+def inspect_png_files(preview_dir: Path, expected_names: list[str] | None = None) -> dict[str, Any]:
+    """A PNG is usable only with a PNG signature and positive IHDR dimensions."""
+    if expected_names is None:
+        paths = sorted(preview_dir.glob("*.png")) if preview_dir.is_dir() else []
+    else:
+        paths = [preview_dir / Path(n).name for n in expected_names]
+    valid: list[str] = []
+    invalid: list[dict[str, str]] = []
+    dimensions: dict[str, list[int]] = {}
+    for path in paths:
+        try:
+            raw = path.read_bytes()[:24]
+            if len(raw) < 24 or raw[:8] != b"\x89PNG\r\n\x1a\n" or raw[12:16] != b"IHDR":
+                invalid.append({"file": path.name, "reason": "invalid PNG signature/IHDR"})
+                continue
+            width = int.from_bytes(raw[16:20], "big")
+            height = int.from_bytes(raw[20:24], "big")
+            if width <= 0 or height <= 0 or path.stat().st_size <= 24:
+                invalid.append({"file": path.name, "reason": "zero dimensions or truncated file"})
+                continue
+            valid.append(path.name)
+            dimensions[path.name] = [width, height]
+        except OSError as exc:
+            invalid.append({"file": path.name, "reason": str(exc)})
+    return {
+        "requested": bool(expected_names is not None or preview_dir.is_dir()),
+        "valid_count": len(valid),
+        "invalid": invalid,
+        "valid_files": valid,
+        "dimensions_px": dimensions,
+        "usable": bool(valid) and not invalid,
+    }
+
+
+def audit_pdf_geometry(
+    pdf_path: Path,
+    log_text: str | None = None,
+    preview_dir: Path | None = None,
+    expected_previews: list[str] | None = None,
+    render_previews: bool = False,
+    timeout: int = 60,
+) -> dict[str, Any]:
+    """Run independently traceable Poppler checks; unavailable checks are never successes."""
+    result: dict[str, Any] = {
+        "pdf_path": str(pdf_path),
+        "pdf_exists": pdf_path.is_file(),
+        "font_check": {"status": "not_run"},
+        "text_bbox_check": {"status": "not_run"},
+        "preview_check": {"status": "not_requested"},
+        "overfull_hbox": {"count": 0, "max_pt": 0.0, "samples": [], "locations": []},
+        "issues": [],
+    }
+    if not pdf_path.is_file():
+        result["status"] = "pdf_unavailable"
+        result["passed"] = False
+        result["issues"].append({"category": "pdf_unavailable", "message": str(pdf_path)})
+        return result
+
+    def run_tool(cmd: list[str]) -> dict[str, Any]:
+        try:
+            proc = subprocess.run(cmd, capture_output=True, text=True, errors="replace", timeout=timeout)
+            return {"returncode": proc.returncode, "stdout": proc.stdout, "stderr": proc.stderr}
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            return {"returncode": None, "stdout": "", "stderr": str(exc)}
+
+    pdffonts = shutil.which("pdffonts")
+    if pdffonts:
+        run = run_tool([pdffonts, str(pdf_path)])
+        if run["returncode"] == 0:
+            fonts = parse_pdffonts_output(run["stdout"])
+            result["font_check"] = {"status": "completed", **fonts}
+            for name in fonts["unembedded_fonts"]:
+                result["issues"].append({"category": "unembedded_font", "font": name})
+            for name in fonts["type3_fonts"]:
+                result["issues"].append({"category": "type3_font", "font": name})
+        else:
+            result["font_check"] = {"status": "failed", "returncode": run["returncode"], "stderr": run["stderr"][:500]}
+            result["issues"].append({"category": "font_check_failed"})
+    else:
+        result["font_check"] = {"status": "pdffonts_unavailable"}
+        result["issues"].append({"category": "pdffonts_unavailable"})
+
+    pdftotext = shutil.which("pdftotext")
+    if pdftotext:
+        run = run_tool([pdftotext, "-bbox-layout", str(pdf_path), "-"])
+        if run["returncode"] == 0:
+            try:
+                bbox = parse_bbox_xhtml(run["stdout"])
+                result["text_bbox_check"] = {"status": "completed", **bbox}
+                if bbox["out_of_page_word_count"]:
+                    result["issues"].append({
+                        "category": "text_bbox_outside_page",
+                        "count": bbox["out_of_page_word_count"],
+                        "max_overhang_pt": bbox["max_overhang_pt"],
+                    })
+            except (ET.ParseError, KeyError, ValueError) as exc:
+                result["text_bbox_check"] = {"status": "parse_failed", "error": str(exc)}
+                result["issues"].append({"category": "bbox_parse_failed"})
+        else:
+            result["text_bbox_check"] = {"status": "failed", "returncode": run["returncode"], "stderr": run["stderr"][:500]}
+            result["issues"].append({"category": "bbox_check_failed"})
+    else:
+        result["text_bbox_check"] = {"status": "pdftotext_unavailable"}
+        result["issues"].append({"category": "pdftotext_unavailable"})
+
+    if log_text is not None:
+        log_diag = parse_latex_log(log_text)
+        warnings = log_diag.get("warnings", {})
+        result["overfull_hbox"] = {
+            "count": warnings.get("overfull_hbox_count", 0),
+            "max_pt": warnings.get("max_overfull_pt", 0.0),
+            "samples": warnings.get("overfull_samples", []),
+            "locations": warnings.get("overfull_locations", []),
+        }
+        if warnings.get("max_overfull_pt", 0.0) > 5.0:
+            result["issues"].append({
+                "category": "overfull_hbox_over_5pt",
+                "max_pt": warnings["max_overfull_pt"],
+            })
+
+    if preview_dir is not None:
+        preview_dir.mkdir(parents=True, exist_ok=True)
+        if render_previews:
+            pdftoppm = shutil.which("pdftoppm")
+            if not pdftoppm:
+                result["preview_check"] = {"status": "pdftoppm_unavailable", "usable": False}
+                result["issues"].append({"category": "pdftoppm_unavailable"})
+            else:
+                produced_names: list[str] = []
+                with tempfile.TemporaryDirectory(prefix="pdf_audit_preview_") as ptd:
+                    fresh_dir = Path(ptd)
+                    prefix = fresh_dir / "pdf-audit-page"
+                    run = run_tool([pdftoppm, "-r", "150", "-png", str(pdf_path), str(prefix)])
+                    produced = sorted(fresh_dir.glob("pdf-audit-page*.png")) if run["returncode"] == 0 else []
+                    if run["returncode"] == 0:
+                        for src in produced:
+                            shutil.copy2(src, preview_dir / src.name)
+                        produced_names = [p.name for p in produced]
+                if run["returncode"] != 0:
+                    result["preview_check"] = {
+                        "status": "render_failed", "returncode": run["returncode"],
+                        "stderr": run["stderr"][:500], "usable": False,
+                    }
+                    result["issues"].append({"category": "preview_render_failed"})
+                else:
+                    inspection = inspect_png_files(preview_dir, produced_names)
+                    result["preview_check"] = {"status": "rendered", **inspection}
+                    if not inspection["usable"]:
+                        result["issues"].append({"category": "preview_unusable"})
+        else:
+            inspection = inspect_png_files(preview_dir, expected_previews)
+            result["preview_check"] = {"status": "inspected", **inspection}
+            if not inspection["usable"]:
+                result["issues"].append({"category": "preview_unusable"})
+
+    blocking_states = {"failed", "parse_failed", "pdf_unavailable", "render_failed"}
+    check_states = [result["font_check"]["status"], result["text_bbox_check"]["status"], result["preview_check"]["status"]]
+    result["status"] = "failed" if any(s in blocking_states for s in check_states) else (
+        "partial" if any("unavailable" in s for s in check_states) else "completed"
+    )
+    result["passed"] = not result["issues"]
+    return result
+
+
 def build_project(
     tex_path: Path | None,
     out_dir: Path,
@@ -1386,6 +1631,9 @@ def build_project(
                 "status": "compiler_unavailable",
                 "main_tex": env_probe.get("discovered_main_tex"),
                 "error": "No TeX compiler (xelatex/pdflatex/lualatex) installed in environment.",
+                "pdf_created": False,
+                "converged": False,
+                "pdf_audit": {"status": "not_run_compiler_unavailable", "passed": False},
                 "probe": env_probe,
             }
 
@@ -1498,7 +1746,9 @@ def build_project(
                 prev_hashes = snapshot_aux_hashes(cwd, stem)
                 continue
 
-            if not diag["passed"] and not (cwd / f"{stem}.pdf").is_file() and p_idx >= 1:
+            # A deterministic root error cannot be repaired by rerunning identical input.
+            # Preserve its PDF/log as forensic artifacts, but avoid six identical failing passes.
+            if not diag["passed"]:
                 break
 
             if p_idx >= 2 and conv["converged"]:
@@ -1540,27 +1790,84 @@ def build_project(
                 if pdftoppm:
                     try:
                         rem = max(5.0, deadline - time.monotonic())
-                        subprocess.run(
-                            [pdftoppm, "-r", "150", "-png", str(dst_pdf), str(preview_dir / "page")],
-                            capture_output=True,
-                            timeout=min(60.0, rem),
-                        )
-                        previews = [str(p.name) for p in sorted(preview_dir.glob("page*.png"))]
-                        preview_status = "rendered_pdftoppm" if previews else "render_empty"
+                        # Render in a fresh directory: a stale page-N.png from an earlier
+                        # invocation can never be mislabeled as this build's successful preview.
+                        with tempfile.TemporaryDirectory(prefix="latex_preview_") as ptd:
+                            fresh_dir = Path(ptd)
+                            preview_run = subprocess.run(
+                                [pdftoppm, "-r", "150", "-png", str(dst_pdf), str(fresh_dir / "page")],
+                                capture_output=True,
+                                text=True,
+                                errors="replace",
+                                timeout=min(60.0, rem),
+                            )
+                            produced = sorted(fresh_dir.glob("page*.png")) if preview_run.returncode == 0 else []
+                            if preview_run.returncode == 0 and produced:
+                                for src in produced:
+                                    shutil.copy2(src, preview_dir / src.name)
+                                previews = [p.name for p in produced]
+                                preview_status = "rendered_pdftoppm_fresh"
+                            elif preview_run.returncode == 0:
+                                preview_status = "render_empty"
+                            else:
+                                previews = []
+                                preview_status = f"render_failed_rc_{preview_run.returncode}: {preview_run.stderr[:240]}"
                     except Exception as exc:
+                        previews = []
                         preview_status = f"render_error: {exc}"
                 else:
                     preview_status = "pdftoppm_unavailable"
 
-    passed = bool(pdf_created and diag.get("passed") and not timed_out)
-    status = "timeout" if timed_out else ("converged" if (passed and converged) else ("compiled_not_converged" if passed else ("compiled_with_errors" if pdf_created else "failed")))
-    w = diag.get("warnings") or {}
+    last_tex_rc = next((p.get("returncode") for p in reversed(pass_history) if p.get("stage") == engine), None)
+    bib_failures = [p for p in pass_history if p.get("stage") in ("bibtex", "biber") and p.get("returncode") != 0]
+    blocking_reasons: list[str] = []
+    if timed_out:
+        blocking_reasons.append("timeout")
+    if last_tex_rc != 0:
+        blocking_reasons.append(f"last_tex_returncode_{last_tex_rc}")
+    if bib_failures:
+        blocking_reasons.append("bibliography_backend_failed")
+    if not diag.get("passed"):
+        blocking_reasons.append("latex_root_cause_errors")
+    if not converged:
+        blocking_reasons.append("aux_or_rerun_not_converged")
+    if not pdf_created:
+        blocking_reasons.append("pdf_not_created")
+    warnings = diag.get("warnings") or {}
+    if warnings.get("undefined_references"):
+        blocking_reasons.append("undefined_references")
+    if warnings.get("undefined_citations"):
+        blocking_reasons.append("undefined_citations")
+    if warnings.get("missing_characters_count", 0):
+        blocking_reasons.append("missing_font_glyphs")
+    blocking_reasons = list(dict.fromkeys(blocking_reasons))
+
+    passed = not blocking_reasons
+    status = "converged" if passed else (
+        "compiled_not_converged" if pdf_created and "aux_or_rerun_not_converged" in blocking_reasons and len(blocking_reasons) == 1
+        else ("compiled_with_errors" if pdf_created else "failed")
+    )
+    w = warnings
     actual_root = infer_project_root(resolved_tex, resolved_root)
+    pdf_audit = audit_pdf_geometry(
+        Path(out_pdf_path),
+        log_text=read_text_robust(Path(out_log_path)) if out_log_path else None,
+        preview_dir=preview_dir,
+        expected_previews=previews if preview_dir is not None else None,
+        render_previews=False,
+    ) if out_pdf_path else {"status": "not_run_no_pdf", "passed": False, "issues": [{"category": "pdf_unavailable"}]}
+    if preview_dir is not None:
+        preview_status = "verified_usable_png" if pdf_audit.get("preview_check", {}).get("usable") else (
+            pdf_audit.get("preview_check", {}).get("status", preview_status) if previews else preview_status
+        )
 
     return {
         "passed": passed,
         "status": status,
         "converged": converged,
+        "blocking_reasons": blocking_reasons,
+        "pdf_audit": pdf_audit,
+        "last_tex_returncode": last_tex_rc,
         "timed_out": timed_out,
         "elapsed_sec": round(time.monotonic() - t0, 3),
         "project_root": str(actual_root),
@@ -1780,7 +2087,36 @@ def run_self_test() -> int:
         pr_ctex = probe_env(project_root=croot)
         assert pr_ctex["recommended_engine"] == "xelatex", pr_ctex
 
-    print("latex_build_and_audit.py V4 self-test PASSED")
+    # 9. Candidate PDF font/bbox/PNG parsers: Type 3 and unembedded detection,
+    # page-boundary overflow, and no acceptance of a corrupt preview.
+    with tempfile.TemporaryDirectory() as pdf_td:
+        pdf_root = Path(pdf_td)
+        fonts = parse_pdffonts_output(
+            "name type encoding emb sub uni object ID\n"
+            "---------------- ---------------- -------- --- --- --- ---------\n"
+            "Helvetica Type 1 Standard no no no 12 0\n"
+            "ABCDEE+Bitmap Type 3 Custom yes yes no 15 0\n"
+            "ABCDEE+CMR10 Type 1 Builtin yes yes yes 20 0\n"
+        )
+        assert fonts["font_count"] == 3
+        assert fonts["unembedded_fonts"] == ["Helvetica"]
+        assert fonts["type3_fonts"] == ["ABCDEE+Bitmap"]
+        boxes = parse_bbox_xhtml(
+            '<doc><page width="100" height="100">'
+            '<word xMin="10" yMin="10" xMax="30" yMax="20">safe</word>'
+            '<word xMin="90" yMin="80" xMax="120" yMax="90">clip</word>'
+            '</page></doc>'
+        )
+        assert boxes["out_of_page_word_count"] == 1 and boxes["max_overhang_pt"] == 20.0
+        valid_png = b"\x89PNG\r\n\x1a\n" + (8).to_bytes(4, "big") + b"IHDR" + (1).to_bytes(4, "big") + (1).to_bytes(4, "big") + b"12345"
+        (pdf_root / "good.png").write_bytes(valid_png)
+        (pdf_root / "bad.png").write_bytes(b"not-a-png")
+        good = inspect_png_files(pdf_root, ["good.png"])
+        bad = inspect_png_files(pdf_root, ["bad.png"])
+        assert good["usable"] and good["dimensions_px"]["good.png"] == [1, 1]
+        assert not bad["usable"] and bad["invalid"][0]["file"] == "bad.png"
+
+    print("candidate_red PDF geometry + inherited V4 self-test PASSED")
     return 0
 
 
@@ -1802,6 +2138,13 @@ def main() -> int:
     p_pl.add_argument("--log", required=True, help="Path to .log file")
     p_pl.add_argument("--blg", help="Optional path to .blg BibTeX/Biber log")
     p_pl.add_argument("--out", help="Write JSON output to file")
+
+    p_pdf = sub.add_parser("pdf-audit", help="Audit real PDF fonts, text page boxes, Overfull hbox, and PNG usability")
+    p_pdf.add_argument("--pdf", required=True, help="Existing PDF to audit")
+    p_pdf.add_argument("--log", help="Optional LaTeX .log for Overfull hbox aggregation")
+    p_pdf.add_argument("--preview-dir", help="Directory for rendered PNG verification")
+    p_pdf.add_argument("--render-previews", action="store_true", help="Render fresh pages instead of inspecting existing PNGs")
+    p_pdf.add_argument("--report", help="Write JSON PDF audit report")
 
     p_bd = sub.add_parser("build", help="Isolated subdirectory-safe multi-pass build with auto-master discovery, SHA-256 convergence, font hints & PNG previews")
     p_bd.add_argument("--tex", help="Optional main .tex path (auto-discovered from --project-root if omitted)")
@@ -1852,6 +2195,20 @@ def main() -> int:
         if args.out:
             Path(args.out).parent.mkdir(parents=True, exist_ok=True)
             Path(args.out).write_text(txt, encoding="utf-8")
+        print(txt)
+        return 0 if res["passed"] else 1
+
+    if args.cmd == "pdf-audit":
+        res = audit_pdf_geometry(
+            Path(args.pdf),
+            log_text=read_text_robust(Path(args.log)) if args.log and Path(args.log).is_file() else None,
+            preview_dir=Path(args.preview_dir) if args.preview_dir else None,
+            render_previews=args.render_previews,
+        )
+        txt = json.dumps(res, ensure_ascii=False, indent=2)
+        if args.report:
+            Path(args.report).parent.mkdir(parents=True, exist_ok=True)
+            Path(args.report).write_text(txt, encoding="utf-8")
         print(txt)
         return 0 if res["passed"] else 1
 

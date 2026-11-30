@@ -1,120 +1,28 @@
-# Schema, Routing Rules & QA Checklist (`reading-pdf-parser` v4.0)
+# Reading-01 V5：IR 与确定性规则
 
-## 1. Document Structure IR (`document_structure.json`)
+## 核心字段
 
-```json
-{
-  "schema_version": "reading-pdf-parser/v4",
-  "source_file": "paper.pdf",
-  "backend_used": "pymupdf|pdfplumber|pdftotext|text_fallback|unavailable",
-  "page_count": 12,
-  "quality_summary": {
-    "chars_per_page": 2840.5,
-    "ocr_pages_applied": [3],
-    "deduped_table_blocks": 4,
-    "garbled_blocks_remaining": 0,
-    "tables_by_method": {"pymupdf_find_tables": 1, "booktabs_vector": 2},
-    "coverage_threshold": 0.88,
-    "low_coverage_page_count": 1,
-    "recovered_fallback_blocks": 2,
-    "page_coverage": [
-      {"page": 1, "raw_non_ws_chars": 1820, "parsed_non_ws_chars": 1805, "coverage_ratio": 0.9918, "missing_line_count": 0}
-    ]
-  },
-  "low_coverage_pages": [
-    {
-      "page": 4,
-      "raw_non_ws_chars": 950,
-      "parsed_non_ws_chars": 760,
-      "coverage_ratio": 0.80,
-      "missing_line_count": 2,
-      "missing_lines": [
-        {"text": "* Supplementary kinetic raw data are archived in Table S2.", "bbox": [50.0, 720.0, 540.0, 736.0]}
-      ],
-      "recovered_count": 2
-    }
-  ],
-  "sections": [
-    {"section_id": "sec_1", "level": 2, "number": "1", "title": "Introduction", "page": 1, "block_id": "p1_b04"}
-  ],
-  "blocks": [
-    {
-      "block_id": "p1_b04",
-      "page": 1,
-      "bbox": [54.0, 210.5, 290.0, 226.0],
-      "type": "heading|paragraph|caption|equation|recovered_fallback",
-      "column": 1,
-      "reading_order": 4,
-      "text": "1. Introduction",
-      "garble_flags": [],
-      "source": "native|ocr_overlay|coverage_recovery|pdftotext|text"
-    },
-    {
-      "block_id": "p4_rec01",
-      "page": 4,
-      "bbox": [50.0, 720.0, 540.0, 736.0],
-      "type": "recovered_fallback",
-      "block_type": "recovered_fallback",
-      "column": 0,
-      "reading_order": 18,
-      "text": "* Supplementary kinetic raw data are archived in Table S2.",
-      "garble_flags": [],
-      "source": "coverage_recovery",
-      "needs_review": true
-    }
-  ],
-  "tables": [
-    {
-      "table_id": "t_p3_1",
-      "page": 3,
-      "bbox": [54.0, 92.0, 540.0, 280.0],
-      "continues_prev": false,
-      "extraction_method": "pymupdf_find_tables|pdfplumber|booktabs_vector|whitespace_alignment",
-      "headers": ["Method", "Accuracy (%)", "F1"],
-      "rows": [["Baseline", "81.2", "0.80"], ["Ours", "88.7", "0.88"]],
-      "markdown": "| Method | Accuracy (%) | F1 |\n| --- | --- | --- |\n| Baseline | 81.2 | 0.80 |\n| Ours | 88.7 | 0.88 |"
-    }
-  ],
-  "equations": [
-    {
-      "eq_id": "eq_1",
-      "page": 2,
-      "bbox": [72.0, 340.0, 285.0, 368.0],
-      "number": "(1)",
-      "raw_text": "L = sum_i ||y_i - y_hat_i||^2 (1)",
-      "latex_balanced": true
-    }
-  ],
-  "marginalia": [
-    {"page": 2, "bbox": [54.0, 24.0, 540.0, 38.0], "kind": "header|footer|page_number", "text": "Journal of Chemistry Vol. 12"}
-  ],
-  "garbled_provenance": [
-    {"page": 3, "bbox": [52.0, 150.0, 298.0, 178.0], "original_text": "(cid:12)(cid:13)"}
-  ],
-  "uncertainty": []
-}
-```
+`document_structure.json` 的 `schema_version` 为 `reading-pdf-parser/v5-red`，包含：
 
-## 2. V4 Algorithmic Thresholds & Decision Rules
+- `backend_used/backends/page_count/run_status/uncertainty`：实际选择、探测能力、页数和诚实状态。
+- `blocks[]`：`block_id/page/bbox/reading_order/column/text/source/type/garble_flags`；回补块另有 `block_type=recovered_fallback`、`needs_review=true`。
+- `marginalia[]`：复现页眉/页脚和独立页码，不用于删除脚注。
+- `tables[]`：`table_id/page/bbox/headers/rows/markdown/extraction_method/continues_prev/table_group_id`；保留单页与原行证据。
+- `table_groups[]`：`cross_page/member_table_ids/pages/rows_with_provenance`；每个数据行指回 `source_table_id/page/source_row`。
+- `sections/equations`，以及 `quality_anomalies.{formula,font,geometry}`。
+- `page_coverage[]`：每页恰好一项。`coverage_ratio` 是表格和边缘事项处理后初始值，`final_coverage_ratio` 包含回补；无文字层的两个值均为 `null`，状态 `no_or_sparse_native_text`，不得伪造为 1。
+- `low_coverage_pages[]`：初始不足的 `missing_lines`、原页码/bbox 和回补数。
+- `quality_summary`：OCR attempted/applied、表内去重行数、重复超额行数、`visual_review_performed=false`。
+- `quality_report`：自动 Markdown 报告的真实路径。
 
-1. **Page-Level Coverage Reconciliation Guard (`reconcile_page_coverage`)**:
-   - Runs automatically during `parse` on every native-text page (`raw_non_ws_chars >= 40`).
-   - Compares non-whitespace coverage and shingle-verified line coverage of `parsed_blocks + tables + marginalia` against raw native page text (`coverage_ratio`).
-   - Any page with `coverage_ratio < 0.88` (configurable via `--coverage-threshold`) is recorded in `low_coverage_pages[]` with exact `missing_lines[]`, and (unless `--no-auto-recover` is passed) missing lines are appended as `block_type: "recovered_fallback"` with `needs_review: true`, exact `page`/`bbox`, and monotonic `reading_order`.
-2. **Safer Header / Footer / Page Number Isolation**:
-   - Top band `y1 <= 0.12 * H` or bottom band `y0 >= 0.88 * H`.
-   - **Never filtered** if line matches a figure/table caption (`Fig.`, `Table`, `图`, `表`), equation number `(1)`, footnote marker (`1 ...`, `*`, `†`, `Note:`, `注：`, `Corresponding author`), or sentence continuation (lowercase start, trailing comma/semicolon/hyphen, or full prose sentence).
-   - Isolated into `marginalia[]` ONLY if standalone page number (`PAGE_NUM_RE`) OR unprotected normalized text recurs on `>= 40%` of pages (when `page_count >= 3`).
-3. **PUA / CID Garble & OCR Overlay Trigger**:
-   - Private Use Area ranges: `U+E000..U+F8FF`, `U+F0000..U+FFFFD`, `U+100000..U+10FFFD`.
-   - Trigger OCR overlay when native chars `< 80`, or `pua_count >= 2` (`max_pua_run >= 2` or `garble_ratio >= 0.05`), or `(cid:\d+)` count `>= 2`, or explicit `--ocr-pages`.
-   - OCR lines merge ONLY when center point `(cx, cy)` does NOT fall inside any healthy native block; superseded garbled native blocks are recorded in `garbled_provenance[]`.
-4. **Guarded XY-Cut Multi-Column Reading Order**:
-   - Blocks with width `>= 0.62 * page_width` act as full-width dividers (`column = 0`).
-   - Split into columns 1 & 2 ONLY when central gutter `>= max(12pt, 0.025 * page_width)`, BOTH sides have `>= 2` visual lines, vertical span `>= max(36pt, 0.06 * page_height)`, and vertical overlap `>= 10pt`.
-5. **3-Tier Table Recovery & Atomic Deduplication**:
-   - `pymupdf_find_tables` / `pdfplumber` → `booktabs_vector` → `whitespace_alignment`.
-   - Suppress native body blocks overlapped by table bbox (`coverage >= 0.85`, or center inside table with `coverage >= 0.65`).
-   - Flag `continues_prev: true` when a table begins near top (`y0 < 0.22 * H`) immediately after a prior page's table ending near bottom (`y1 > 0.75 * H`) with identical column count.
-6. **Flexible Contract Validation (`validate_output.py`)**:
-   - `--structure` is optional: validates `result.json` directly against `/input/case.json` `output_contract` (including direct PUA/CID garble detection) even when a case does not require `document_structure.json`.
+## 阈值与边界
+
+1. **双栏**：中央候选中缝位于 `[0.32,0.68]×页宽`，缝宽至少 `max(12pt,0.018×页宽)`；每栏至少 2 行、垂直跨度至少 `max(28pt,0.04×页高)`，垂直重叠至少 `max(12pt,0.015×页高)`。总区块 ≤6 且总文本 <240 字时按稀疏元数据处理。几何宽行、短居中顶部标题以及受保护的底部宽行充当水平分带。
+2. **边缘事项**：独立页码可在顶/底约 11% 区域隔离；复现普通页眉页脚必须位于更紧的顶部 5.5%/底部 5.5% 区域，且在 ≥2 页并 ≥40% 页面重复，防止把页内标题当页眉。`Fig/Table/图/表`、公式编号、脚注标记、以小写开头的续行及长句优先保护。
+3. **表格**：优先 fitz/pdfplumber 原生表，横线 booktabs 至少 2 条同跨度横线，同一区域最多按三线表解析。纯空白回退要求 ≥3 列且正文纯数值单元格比例 ≥45%，防止把双栏正文 ID 当数字表。表内原生行按中心点去重。
+4. **跨页链接**：仅连续页、列数相同、上页表底 >65% 页高且本页表顶 <25% 页高才设置 `continues_prev=true`。这是保守候选链接，不证明科学上一定同表；复核不通过必须保留分组但写不确定性。
+5. **覆盖**：原生非空白字符 <40 只标稀疏/无文字，不算百分比。其余页将块、表格单元格、边缘事项与原始视觉行进行字符和 shingle 覆盖核对，默认阈值 0.88。缺失行 `needs_review` 回补后按页重排并保持 `reading_order=1..N`。
+6. **异常**：公式仅做编号和 LaTeX 定界符平衡检查；字体检测 PUA/`(cid:N)`/U+FFFD；几何检测非法或越界 bbox 与 <4pt 字体。未检出不等于证明原文无误。
+7. **降级**：按 fitz、pdfplumber、pypdf、pdftotext 逐一尝试并记录异常。后三者复杂表格/几何能力受限；pdftoppm 只渲染，tesseract 只在其真实执行后填 OCR 成功。命令不会联网安装。
+
+`validate_output.py --self-test`、`verify_contract.py --self-test` 是零外部依赖；`pdf_parser_toolkit.py --self-test` 覆盖合成几何函数。三者只验证内置确定性逻辑，不能替代真实 PDF 的版式对照、完整 Agent 运行或人工视觉与语义复核。

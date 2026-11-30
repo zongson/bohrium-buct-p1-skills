@@ -1,77 +1,53 @@
-# Writing-08｜引言与相关工作写作 (`writing-intro-related-work` v4.0)
+# Writing-08 V5：引言与相关工作证据写作
 
-面向学术论文引言（Introduction）与相关工作（Related Work）写作任务的**零外部依赖、三表证据脊梁 + 2 级严控审计（`HARD_ERROR` vs `ADVISORY_WARN`）** Harbor Skill，系统解决“立得住、分得清、说得实、对得上”四大写作痛点，同时杜绝因风格提示误删已核验成品。
+零依赖的引言与相关工作 Skill：文献证据生成对比草表，Agent 直接编辑 `result.json`，再以非破坏审计和独立契约校验完成交付。保留 V3 的跨格式 BibTeX 深度解析、注册引用核对、分类骨架、占位符/契约检查和可选旧接口；取消“缺 Gap/贡献即删稿”和“文体问题即删稿”。
 
-## 核心架构：三表脊梁 + 2 级严控审计
+## 文件
 
-### 1. 三表证据脊梁 (3-Table Evidence Backbone)
-1. **Multi-Dimensional Related Work Comparison Matrix**：`Theme/Axis | Representative Works | Core Assumption | Strength | Concrete Limitation`
-2. **Evidence-Derived Research Gap Table**：`Gap ID | Derived From Cited Limitations | Applicability Boundary | Why Unresolved`
-3. **1-to-1 Contribution-to-Manuscript Anchor Matrix**：`Contribution | Concrete Claim | Manuscript Section/Method/Table/Fig | Scope Boundary`
+- `SKILL.md`：触发条件、三命令 SOP、写作约束和异常处理。
+- `scripts/intro_rw_auditor.py`：`prepare`、`audit`、兼容 `build-matrix`、自测。
+- `scripts/verify_contract.py`：递归 Harbor 契约终审与自测。
+- `references/synthesis_templates_and_checks.md`：可编辑三表结构及审计语义。
+- `examples/minimal_example.md`：合成最小调用示例，非正式答案。
 
-### 2. 严格 2 级门禁分离 (`scripts/intro_rw_auditor.py`)
-
-| 门禁 | 严重度 | 检查目标 | `--final-out` 行为 |
-|---|---|---|---|
-| **Gate 3** | `HARD_ERROR` | 未注册/编造引用（`[n]` / `\cite{k}` / `[@k]` / `(Author, Year)`） | 阻断正式稿，仅写 `.review.md` 并删旧正式稿（退出码 `1`） |
-| **Gate 4** | `HARD_ERROR` | 孤立研究空白（无 Gap 或 0 篇白名单文献支撑 / 引用未注册来源） | 阻断正式稿（退出码 `1`） |
-| **Gate 5** | `HARD_ERROR` | 贡献失锚（无贡献或缺少具体章节/方法/表/图/实验锚点） | 阻断正式稿（退出码 `1`） |
-| **Gate 6** | `HARD_ERROR` | 未完成占位符（`TODO` / `TBD` / `XXX` / `FIXME` / `[insert` / `待补充`） | 阻断正式稿（退出码 `1`） |
-| **Gate 7** | `HARD_ERROR` | Harbor `output_contract` 与 `case_id` 精确一致性 | 阻断正式稿（退出码 `1`） |
-| **Gate 1** | `ADVISORY_WARN` | 中英文空转套话开头提示 | 报告提示以供润色，**不删除干净正式稿**（退出码 `0`） |
-| **Gate 2** | `ADVISORY_WARN` | 连续 ≥3 句按年/逐篇流水账节奏提示 | 报告提示以供润色，**不删除干净正式稿**（退出码 `0`） |
-| **Gate 4/5/6** | `ADVISORY_WARN` | 缺失显式 `boundary` 措辞、过强断言、`taxonomy_groups < 2` 或单组 `> 5` 篇拆分建议 | 报告提示以供润色，**不删除干净正式稿**（退出码 `0`） |
-
-### 3. Direct-on-Output 零搬运支持
-`audit` 支持直接读取 `--result /app/output/result.json`（省略 `--traceability` 即可），自动识别 `gap_to_evidence` / `research_gaps` / `gaps`、`contributions` / `contribution_matrix`、`taxonomy_groups` / `related_work_matrix` 等常用键别名。
-
-## 目录结构
-
-```text
-.
-├── SKILL.md                                     # Agent 执行主规范（v4.0 三表脊梁 + 3 命令 SOP + 2 级审计）
-├── README.md                                    # 项目说明、2 级门禁表与本地自测指南
-├── scripts/
-│   ├── intro_rw_auditor.py                      # V4 跨格式文献矩阵构建与 2 级严控审计引擎
-│   └── verify_contract.py                       # Harbor output_contract 递归校验器
-├── references/
-│   ├── field_checklist.md                       # 三表证据脊梁、2 级门禁与安全写盘现场核对卡
-│   └── synthesis_templates_and_checks.md        # 三表模板、result.json 键别名表与 2 级检查规则
-└── examples/
-    └── minimal_example.md                       # 3 命令 + 三表脊梁最小调用示例（非正式评测答案）
-```
-
-## 快速自测 (Local Verification)
-
-所有脚本仅依赖 Python 3 标准库，可直接离线运行对抗性测试（使用 `-B` 避免生成 `__pycache__`）：
+## 三条命令
 
 ```bash
-python3 -B scripts/intro_rw_auditor.py --self-test
-python3 -B scripts/verify_contract.py --self-test
-```
+python3 scripts/intro_rw_auditor.py prepare \
+  --input-dir /input --case /input/case.json \
+  --result /app/output/result.json \
+  --comparison-out /app/work/literature_comparison_draft.md
 
-## CLI 速查（仅 3 条核心命令，与 `--help` 100% 一致）
+# Agent 读原文与草表，直接编辑 /app/output/result.json（不是第 4 条 CLI）
 
-```bash
-# 1. 跨格式解析 .bib/.json/.jsonl/.csv/.md 文献池并生成分类骨架
-python3 scripts/intro_rw_auditor.py build-matrix \
-  --input-dir /input --out /app/work/corpus_matrix.json
-
-# 2. 2 级自动审计 + 安全写盘（可直接读 --result，--traceability 可选）
 python3 scripts/intro_rw_auditor.py audit \
-  --draft /app/work/draft.md \
-  --matrix /app/work/corpus_matrix.json \
-  [--traceability /app/output/evidence_traceability.json] \
-  --case /input/case.json \
+  --input-dir /input --case /input/case.json \
   --result /app/output/result.json \
   --final-out /app/output/intro_and_related_work.md \
   --report /app/work/audit_report.json
 
-# 3. Harbor 契约独立终审
 python3 scripts/verify_contract.py /input/case.json /app/output/result.json
 ```
 
-## 适用边界与限制
+`--final-out` 和 `--report` 可省略；主结果始终在 `result.json`。审稿失败时不会删除或截断已有 Markdown 终稿。正式流程无需手工生成或搬运中间矩阵/追溯 JSON。
 
-1. **严格基于提供材料**：所有引用必须来自 `/input` 文献池；脚本不联网抓取外部论文，材料不足时如实写入 `uncertainty` 与 `status: "partial"`。
-2. **语义转述保真需 Agent 协同**：脚本保证 0 未注册引用、0 孤立空白、0 失锚贡献、0 占位符与 0 契约错误，并对套话、流水账和边界措辞给出清晰优化提示；他人结论的学术转述准确性仍由 Agent 对照原文逐句把关。
+## 严重度
+
+| 类别 | 检查 | 行为 |
+|---|---|---|
+| `HARD_ERROR` | 未注册引用、明确未完成占位、case/output contract 或必要输入读取失败 | 审计 rc=1；有 `--final-out` 时仅旁路写 `.review.md`，原终稿保留 |
+| `ADVISORY_WARN` | 套话、流水账、Gap/贡献缺失、缺边界/锚点、分类结构、过强措辞 | 审计 rc=0；正常保留/导出非空正文，并列出建议 |
+| 独立终审 | `case_id`、必需字段、类型、枚举 | 通过/失败独立返回；其他高级约束给人工复核提示 |
+
+自动通过只代表这些机械检查通过，不代表转述语义、科研结论或元数据已经外部验证。
+
+## 验证
+
+在 Skill 根目录可运行内置自测：
+
+```bash
+python -B scripts/intro_rw_auditor.py --self-test
+python -B scripts/verify_contract.py --self-test
+```
+
+自测只覆盖确定性逻辑，不替代真实材料核对、Agent 语义复核或正式评测。
