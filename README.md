@@ -4,7 +4,7 @@
 
 **玻尔科学空间 × 北京化工大学联合赛（Product Arena · 第一期）全部 10 道赛题完整开源方案**
 
-[中文](README.md) · [English](README_EN.md) · [赛事主页](https://play.bohrium.com/station/buct/p1)
+[中文](README.md) · [English](README_EN.md) · [红蓝对抗通关手册](AGENT_RED_BLUE_BOOTSTRAP_PLAYBOOK.md) · [赛事主页](https://play.bohrium.com/station/buct/p1)
 
 ![Skills](https://img.shields.io/badge/Harbor_Skills-10_Challenges-0969da)
 ![Python](https://img.shields.io/badge/Python-3.9%2B_Zero--Dependency-2da44e)
@@ -27,6 +27,35 @@
 2. **直面真实输入，低摩擦 3 步闭环**：消除冗余的私有中间格式转换，支持直接读取 `/input/` 真实材料、直接审计 `/app/output/result.json` 与可编辑终稿，把模型预算集中在核心科研质量提升上。
 3. **硬错误与审查提示分级（零误报阻塞）**：严格区分 `HARD_ERROR`（未注册引文、编造锚点、真实数值冲突、契约不符、元数据串篇）与 `REVIEW/ADVISORY`（精确 SI 等价换算、疑似笔误复核、文体提示），避免误伤合法学术表达。
 4. **全链路可核验与契约守门**：每个 Skill 内置递归 `verify_contract.py`、对抗式 `--self-test` 单元测试、现场边界核对卡（`references/field_checklist.md`）以及明确标注的最小合成调用示例（`examples/minimal_example.md`）。
+
+---
+
+## 新 Agent 红蓝对抗全自动通关手册
+
+> 核心文档：**[AGENT_RED_BLUE_BOOTSTRAP_PLAYBOOK.md](AGENT_RED_BLUE_BOOTSTRAP_PLAYBOOK.md)**
+
+如果你希望使用**全新的 Coding Agent**（如 Antigravity、Claude Code、Codex、Cursor 等）搭配**新的比赛账号与 API Token** 从零重新完成整季 10 道赛题，可直接复用仓库根目录下的这份红蓝对抗全自动通关手册。
+
+### 一、这份文案的具体作用
+
+1. **零人工编排，端到端全自动通关**：手册完整封装了多账号环境变量隔离、Playground CLI 安装与鉴权、官方 10 题拉取、Harbor 运行契约规范、自动化合规自检、脱敏真实轨迹导出、dry-run 打包与一键正式提交的全部流程——新 Agent 拿到文档与 API Token 后即可独立跑完全程。
+2. **本地红蓝双列对抗自评，先在本地淘汰弱版本**：不依赖外部检索 GitHub 高 Star 项目，而是让 Agent 对每道题在本地独立构建两套风格互补的候选 Skill：
+   - **蓝方（稳健极简·直连契约流）**：追求低摩擦（≤ 3 条 CLI 命令）、零私有中间层、两级严重度防误报、100% 契约稳健；
+   - **红方（深度算法·硬核审计流）**：追求相对白板 Agent 的最大质量与创新增益、强确定性算法兜底与高信息密度结构化交付表。
+3. **三类本地压力测试 + 交叉攻防 + 100 分五维盲评择优**：在隔离的 `arena_eval/` 目录中用「标准科研样例」「格式变异与边界陷阱」「残缺/冲突反幻觉压力」三类合成案例让红蓝双方互相找茬，再对照无 Skill 白板基线按官方五维 100 分量表盲评打分；优胜方或**冠军融合版（蓝方低摩擦骨架 + 红方核心算法）**才会晋级到 `submissions/` 参与提交，从源头避免盲目提交和假阳性扣分。
+4. **严格防串号与零泄露保护**：内置独立 `PLAYGROUND_TOKEN` / `PLAYGROUND_CREDENTIALS_PATH` 多账号隔离策略、强制剥离对抗评测目录（绝不误提交测试集）、以及提交前自动正则脱敏与 `playground trace validate` 校验。
+
+### 二、具体使用方式（3 步启动）
+
+1. **获取文档与凭证**：
+   - 下载或复制仓库中的 [AGENT_RED_BLUE_BOOTSTRAP_PLAYBOOK.md](AGENT_RED_BLUE_BOOTSTRAP_PLAYBOOK.md)；
+   - 准备好新账号在玻尔平台个人中心生成的 `PLAYGROUND_TOKEN`（形如 `asp_...`），以及一个全新的本地隔离工作目录（如 `D:\buct_p1_account2`）。
+2. **填入一键启动提示词并交给新 Agent**：
+   - 复制文档第 0 节的「一键启动提示词」，将 `<PLAYGROUND_TOKEN>`、`<新账号隔离工作目录>`、`<模型与框架名>`（以及可选的用于 5 道阅读题 +5 附加分的公开 GitHub 仓库地址）替换为你的实际值；
+   - 把这份 Markdown 文档和填好的提示词一起发送给新 Agent。
+3. **自动执行与查分迭代**：
+   - 新 Agent 将按手册自动完成：环境隔离配置 → 10 题官方题面拉取 → 红蓝双列开发、交叉攻防与本地盲评晋级 → 全量自测与轨迹脱敏 → 一键正式提交并汇报全部 10 题 `Attempt ID`；
+   - 平台出分后，可直接按手册 Phase 7 的「卫冕者 vs 挑战者」二轮红蓝复盘法则继续定向提分。
 
 ---
 

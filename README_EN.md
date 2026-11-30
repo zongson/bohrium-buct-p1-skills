@@ -4,7 +4,7 @@
 
 **Complete Open-Source Harbor Skill Suite for All 10 Challenges in Bohrium × BUCT Product Arena (Phase 1)**
 
-[中文](README.md) · [English](README_EN.md) · [Competition Portal](https://play.bohrium.com/station/buct/p1)
+[中文](README.md) · [English](README_EN.md) · [Red-Blue Playbook (ZH)](AGENT_RED_BLUE_BOOTSTRAP_PLAYBOOK.md) · [Competition Portal](https://play.bohrium.com/station/buct/p1)
 
 ![Skills](https://img.shields.io/badge/Harbor_Skills-10_Challenges-0969da)
 ![Python](https://img.shields.io/badge/Python-3.9%2B_Zero--Dependency-2da44e)
@@ -27,6 +27,14 @@ Each Skill synthesizes battle-tested engineering mechanisms from leading high-st
 2. **Direct-on-Input, Low-Friction 3-Step Pipelines**: Eliminates redundant proprietary intermediate schemas—engines ingest `/input/` files adaptively and audit `/app/output/result.json` + editable final deliverables directly, preserving LLM budget for core scientific fidelity.
 3. **2-Tier Severity Separation (Zero False-Positive Blocking)**: Strictly separates objective `HARD_ERROR`s (hallucinated citations/anchors, real numeric conflicts, contract failures, cross-paper metadata leaks) from `REVIEW`/`ADVISORY` signals (exact SI unit equivalences, digit-transposition review alerts, stylistic hints).
 4. **End-to-End Verification & Contract Gatekeeping**: Every Skill bundles a recursive `verify_contract.py`, adversarial `--self-test` suites, a field edge-case checklist (`references/field_checklist.md`), and a clearly labeled synthetic walkthrough (`examples/minimal_example.md`).
+
+---
+
+## Autonomous Red-Blue Agent Playbook (Chinese)
+
+- Document: **[AGENT_RED_BLUE_BOOTSTRAP_PLAYBOOK.md](AGENT_RED_BLUE_BOOTSTRAP_PLAYBOOK.md)**
+- **Purpose**: A standalone handoff playbook that enables any new Coding Agent (with a fresh account & `PLAYGROUND_TOKEN`) to autonomously run the entire 10-challenge season without external repo lookups—using local **Blue Team (low-friction direct-on-input)** vs **Red Team (deep algorithmic & strict audit)** adversarial development, 3-case local stress testing, cross-attack review, blind 100-point rubric scoring against a whiteboard baseline, champion promotion, trace redaction, and CLI submission.
+- **How to use**: Provide `AGENT_RED_BLUE_BOOTSTRAP_PLAYBOOK.md` together with the Section 0 kickoff prompt (filled with your new `PLAYGROUND_TOKEN` and isolated workspace directory) to your new Agent.
 
 ---
 
