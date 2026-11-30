@@ -4,7 +4,7 @@
 
 **玻尔科学空间 × 北京化工大学联合赛（Product Arena · 第一期）全部 10 道赛题完整开源方案**
 
-[中文](README.md) · [English](README_EN.md) · [红蓝对抗独立通关手册](https://github.com/zongson/buct-p1-red-blue-agent-playbook) · [赛事主页](https://play.bohrium.com/station/buct/p1)
+[中文](README.md) · [English](README_EN.md) · [新手上手指南（极速版 + 红蓝版）](https://github.com/zongson/buct-p1-beginner-guide) · [赛事主页](https://play.bohrium.com/station/buct/p1)
 
 ![Skills](https://img.shields.io/badge/Harbor_Skills-10_Challenges-0969da)
 ![Python](https://img.shields.io/badge/Python-3.9%2B_Zero--Dependency-2da44e)
@@ -30,11 +30,11 @@
 
 ---
 
-## 新 Agent 红蓝对抗全自动通关手册（独立仓库）
+## 新手上手指南（独立仓库：极速单版自审 & 红蓝对抗双路线）
 
-> 独立仓库地址：**[zongson/buct-p1-red-blue-agent-playbook](https://github.com/zongson/buct-p1-red-blue-agent-playbook)**
+> 独立仓库地址：**[zongson/buct-p1-beginner-guide](https://github.com/zongson/buct-p1-beginner-guide)**
 
-如果你希望使用**全新的 Coding Agent** 搭配新账号与新 API Token，通过本地红蓝双列对抗与内部盲评机制从零全自动完成整季 10 题并提交，请直接前往独立项目仓库查看完整中文说明与启动手册：[buct-p1-red-blue-agent-playbook](https://github.com/zongson/buct-p1-red-blue-agent-playbook)。
+如果你希望使用**全新的 Coding Agent** 搭配新账号与新 API Token 从零全自动完成整季 10 题并提交，请直接前往独立新手上手指南仓库按自身时间与额度选择对应手册（内置 15～25 分钟极速单版自审路线，以及适合利用玻尔平台免费赠送额度深度打磨的红蓝对抗路线）：[buct-p1-beginner-guide](https://github.com/zongson/buct-p1-beginner-guide)。
 
 ---
 

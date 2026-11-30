@@ -4,7 +4,7 @@
 
 **Complete Open-Source Harbor Skill Suite for All 10 Challenges in Bohrium × BUCT Product Arena (Phase 1)**
 
-[中文](README.md) · [English](README_EN.md) · [Red-Blue Playbook Repo (ZH)](https://github.com/zongson/buct-p1-red-blue-agent-playbook) · [Competition Portal](https://play.bohrium.com/station/buct/p1)
+[中文](README.md) · [English](README_EN.md) · [Beginner Guide (Fast-Track + Red-Blue)](https://github.com/zongson/buct-p1-beginner-guide) · [Competition Portal](https://play.bohrium.com/station/buct/p1)
 
 ![Skills](https://img.shields.io/badge/Harbor_Skills-10_Challenges-0969da)
 ![Python](https://img.shields.io/badge/Python-3.9%2B_Zero--Dependency-2da44e)
@@ -30,10 +30,10 @@ Each Skill synthesizes battle-tested engineering mechanisms from leading high-st
 
 ---
 
-## Standalone Red-Blue Agent Playbook (Chinese)
+## Beginner Guide (Standalone Repo: Fast-Track & Red-Blue Tracks)
 
-- Standalone repository: **[zongson/buct-p1-red-blue-agent-playbook](https://github.com/zongson/buct-p1-red-blue-agent-playbook)**
-- Provides a dedicated, end-to-end Red-Blue adversarial agent playbook for bootstrapping a fresh Coding Agent on a new account with local Blue-vs-Red self-evaluation, blind scoring, and automated CLI submission.
+- Standalone repository: **[zongson/buct-p1-beginner-guide](https://github.com/zongson/buct-p1-beginner-guide)**
+- Provides two zero-spoiler autonomous Agent playbooks with hard multi-account isolation: `01-fast-track` (15–25 min recommended default) and `02-red-blue-adversarial` (deep dual-track exploration, recommended when using free Bohrium platform credits).
 
 ---
 
