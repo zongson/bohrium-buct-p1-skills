@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
-"""Zero-dependency multi-backend scientific PDF parser toolkit (V3) for Reading-01.
+"""Zero-dependency multi-backend scientific PDF parser toolkit (V4) for Reading-01.
 
 Synthesizes production patterns from opendatalab/MinerU, docling-project/docling,
 datalab-to/marker, and pymupdf/pymupdf4llm into a pure-stdlib + optional-backend CLI:
   - probe: inspect runtime backends, encryption, per-page text health & OCR routing
-  - parse: XY-Cut with sparse-2-col guard, booktabs/whitespace table recovery,
-           internal-text deduplication, selective OCR overlay, formula & heading tree
+  - parse: XY-Cut with sparse-2-col guard, safer header/footer filter (protects footnotes,
+           captions, equations & sentence continuations), booktabs/whitespace table recovery,
+           internal-text deduplication, selective OCR overlay, page-level coverage
+           reconciliation & missing-line auto-recovery, and formula/heading tree
   - render: render suspect pages to PNG for visual verification via pdftoppm or fitz
 """
 
@@ -43,6 +45,12 @@ NAMED_SECTION_RE = re.compile(
 )
 EQ_NUM_RE = re.compile(r"\((?:Eq\.?\s*)?(\d+(?:\.\d+)?)\)\s*$")
 CAPTION_RE = re.compile(r"^(?:Fig(?:ure)?\.?|Table|Scheme|图|表)\s*[S]?\d+", re.IGNORECASE)
+FOOTNOTE_MARKER_RE = re.compile(
+    r"^(?:[*†‡§¶]\s*\S{2,}|[¹²³⁴⁵⁶⁷⁸⁹]\s*\S{2,}|\d{1,2}[.)]\s+[A-Za-z\u4e00-\u9fff]{2,}|"
+    r"\d{1,2}\s+[A-Za-z\u4e00-\u9fff]{3,}|\[\d{1,3}\]\s+\S{2,}|"
+    r"(?:Notes?|Footnotes?|Corresponding\s+author|E-?mail)\s*[:：]|注\s*[:：])",
+    re.IGNORECASE,
+)
 
 
 def parse_page_spec(spec: str | None, max_page: int | None = None) -> set[int]:
@@ -775,18 +783,45 @@ def _ocr_single_page(
             return [], f"Page {page_no}: pytesseract fallback failed ({exc})."
 
 
+def _is_protected_marginalia_line(txt: str) -> bool:
+    """Protect captions, footnotes, equation numbers, and sentence continuations from header/footer filtering."""
+    s = txt.strip()
+    if not s or PAGE_NUM_RE.match(s):
+        return False
+    if CAPTION_RE.match(s):
+        return True
+    if EQ_NUM_RE.search(s) and (len(s) > 6 or "=" in s or "\\" in s):
+        return True
+    if FOOTNOTE_MARKER_RE.match(s):
+        return True
+    if s[0].islower():
+        return True
+    if s[-1] in {",", ";", ":", "-", "—", "，", "；", "、"}:
+        return True
+    if len(s) > 100 or "\n" in s:
+        return True
+    words = re.findall(r"[A-Za-z0-9]+", s)
+    cjk_chars = re.findall(r"[\u4e00-\u9fff]", s)
+    if s.endswith((".", "。")) and (len(words) >= 8 or len(cjk_chars) >= 20):
+        return True
+    return False
+
+
 def isolate_marginalia(
     pages_blocks: list[tuple[int, float, float, list[dict[str, Any]]]],
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """Separate running headers, footers, and standalone page numbers, then XY-Cut sort each page."""
+    """Separate genuine running headers, footers, and standalone page numbers (never footnotes/captions/equations/continuations), then XY-Cut sort each page."""
     norm_counts: Counter[str] = Counter()
     total_pages = max(1, len(pages_blocks))
     for _, _, ph, blks in pages_blocks:
         seen: set[str] = set()
         for b in blks:
+            txt = b["text"].strip()
+            if _is_protected_marginalia_line(txt):
+                continue
             y0, y1 = float(b["bbox"][1]), float(b["bbox"][3])
             if y1 <= 0.12 * ph or y0 >= 0.88 * ph:
-                norm = re.sub(r"\d+", "#", b["text"].strip().lower())
+                norm = re.sub(r"\d+", "#", txt.lower())
                 if norm and norm not in seen:
                     norm_counts[norm] += 1
                     seen.add(norm)
@@ -800,10 +835,12 @@ def isolate_marginalia(
             y0, y1 = float(b["bbox"][1]), float(b["bbox"][3])
             in_top = y1 <= 0.12 * ph
             in_bot = y0 >= 0.88 * ph
+            is_page_num = bool(PAGE_NUM_RE.match(txt))
+            protected = _is_protected_marginalia_line(txt)
             norm = re.sub(r"\d+", "#", txt.lower())
-            recurrent = total_pages >= 3 and norm_counts[norm] >= max(2, int(0.4 * total_pages))
-            if (in_top or in_bot) and (PAGE_NUM_RE.match(txt) or recurrent):
-                kind = "page_number" if PAGE_NUM_RE.match(txt) else ("header" if in_top else "footer")
+            recurrent = (not protected) and total_pages >= 3 and norm_counts[norm] >= max(2, int(0.4 * total_pages))
+            if (in_top or in_bot) and (is_page_num or recurrent):
+                kind = "page_number" if is_page_num else ("header" if in_top else "footer")
                 marginalia.append({"page": pno, "bbox": b["bbox"], "kind": kind, "text": txt})
             else:
                 page_kept.append(b)
@@ -814,6 +851,174 @@ def isolate_marginalia(
             b["block_id"] = f"p{pno}_b{idx:02d}"
             kept.append(b)
     return kept, marginalia
+
+
+def _norm_non_ws(text: str) -> str:
+    return re.sub(r"\s+", "", clean_ligatures(text)).lower()
+
+
+def _line_is_covered_in_parsed(line_text: str, parsed_norm: str) -> bool:
+    ln = _norm_non_ws(line_text)
+    if len(ln) < 3:
+        return True
+    if ln in parsed_norm:
+        return True
+    if len(ln) <= 8:
+        return False
+    # Shingle containment check handles minor line reflows or table cell concatenation
+    k = 4 if re.search(r"[\u4e00-\u9fff]", ln) else 6
+    if len(ln) <= k:
+        return ln in parsed_norm
+    shingles = [ln[i : i + k] for i in range(0, len(ln) - k + 1, max(1, k // 2))]
+    if not shingles:
+        return ln in parsed_norm
+    hits = sum(1 for sh in shingles if sh in parsed_norm)
+    return (hits / len(shingles)) >= 0.72
+
+
+def reconcile_page_coverage(
+    raw_page_records: list[dict[str, Any]],
+    kept_blocks: list[dict[str, Any]],
+    tables: list[dict[str, Any]],
+    marginalia: list[dict[str, Any]],
+    threshold: float = 0.88,
+    auto_recover: bool = True,
+) -> dict[str, Any]:
+    """Compare non-whitespace coverage of parsed blocks + tables + marginalia against raw native page text.
+
+    Flags any native-text page with coverage_ratio < threshold in low_coverage_pages[], computes exact
+    missing_lines[], and optionally appends recovered fallback blocks (block_type='recovered_fallback',
+    needs_review=True) while keeping per-page reading_order strictly monotonic.
+    """
+    blocks_by_page: dict[int, list[dict[str, Any]]] = {}
+    for b in kept_blocks:
+        blocks_by_page.setdefault(int(b.get("page", 0)), []).append(b)
+    tables_by_page: dict[int, list[dict[str, Any]]] = {}
+    for t in tables:
+        tables_by_page.setdefault(int(t.get("page", 0)), []).append(t)
+    marg_by_page: dict[int, list[dict[str, Any]]] = {}
+    for m in marginalia:
+        marg_by_page.setdefault(int(m.get("page", 0)), []).append(m)
+
+    page_coverage: list[dict[str, Any]] = []
+    low_coverage_pages: list[dict[str, Any]] = []
+    new_uncertainty: list[str] = []
+    recovered_total = 0
+
+    for rec in raw_page_records:
+        pno = int(rec["page"])
+        raw_text = clean_ligatures(str(rec.get("raw_text", "")))
+        raw_non_ws = len(re.sub(r"\s+", "", raw_text))
+        if not rec.get("is_native", True) or raw_non_ws < 40:
+            continue
+
+        p_blocks = blocks_by_page.get(pno, [])
+        p_tables = tables_by_page.get(pno, [])
+        p_marg = marg_by_page.get(pno, [])
+
+        parsed_chunks: list[str] = [str(b.get("text", "")) for b in p_blocks]
+        for t in p_tables:
+            parsed_chunks.extend(str(h) for h in (t.get("headers") or []))
+            for row in (t.get("rows") or []):
+                parsed_chunks.extend(str(cell) for cell in row)
+        parsed_chunks.extend(str(m.get("text", "")) for m in p_marg)
+
+        parsed_combined = "\n".join(parsed_chunks)
+        parsed_non_ws = len(re.sub(r"\s+", "", parsed_combined))
+        parsed_norm = _norm_non_ws(parsed_combined)
+        char_ratio = min(1.0, parsed_non_ws / max(1, raw_non_ws))
+
+        raw_lines = rec.get("raw_lines") or []
+        if not raw_lines:
+            pw = float(rec.get("page_w", 595.0))
+            y = 40.0
+            for ln in raw_text.splitlines():
+                s = ln.strip()
+                if s:
+                    raw_lines.append({"text": s, "bbox": [50.0, round(y, 1), round(pw - 50.0, 1), round(y + 14.0, 1)]})
+                    y += 16.0
+
+        missing_lines: list[dict[str, Any]] = []
+        seen_missing: set[str] = set()
+        for rl in raw_lines:
+            txt = clean_ligatures(str(rl.get("text", "")).strip())
+            norm_ln = _norm_non_ws(txt)
+            if len(norm_ln) < 3 or norm_ln in seen_missing:
+                continue
+            if not _line_is_covered_in_parsed(txt, parsed_norm):
+                seen_missing.add(norm_ln)
+                bb = [round(float(x), 1) for x in rl.get("bbox", [0.0, 0.0, float(rec.get("page_w", 595.0)), 14.0])]
+                missing_lines.append({"text": txt, "bbox": bb})
+
+        missing_non_ws = sum(len(re.sub(r"\s+", "", ml["text"])) for ml in missing_lines)
+        line_ratio = max(0.0, 1.0 - (missing_non_ws / max(1, raw_non_ws)))
+        coverage_ratio = round(min(char_ratio, line_ratio), 4)
+
+        cov_entry = {
+            "page": pno,
+            "raw_non_ws_chars": raw_non_ws,
+            "parsed_non_ws_chars": parsed_non_ws,
+            "coverage_ratio": coverage_ratio,
+            "missing_line_count": len(missing_lines),
+        }
+        page_coverage.append(cov_entry)
+
+        if coverage_ratio < threshold:
+            recovered_for_page: list[dict[str, Any]] = []
+            if auto_recover and missing_lines:
+                next_order = max((int(b.get("reading_order", 0)) for b in p_blocks), default=0)
+                for k, ml in enumerate(sorted(missing_lines, key=lambda x: (x["bbox"][1], x["bbox"][0])), start=1):
+                    next_order += 1
+                    g = pua_cid_stats(ml["text"])
+                    rec_blk = {
+                        "block_id": f"p{pno}_rec{k:02d}",
+                        "page": pno,
+                        "bbox": ml["bbox"],
+                        "type": "recovered_fallback",
+                        "block_type": "recovered_fallback",
+                        "column": 0,
+                        "reading_order": next_order,
+                        "text": ml["text"],
+                        "garble_flags": ["pua_cid_garbled"] if g["garbled"] else [],
+                        "source": "coverage_recovery",
+                        "needs_review": True,
+                    }
+                    recovered_for_page.append(rec_blk)
+                blocks_by_page.setdefault(pno, []).extend(recovered_for_page)
+                recovered_total += len(recovered_for_page)
+
+            low_coverage_pages.append(
+                {
+                    "page": pno,
+                    "raw_non_ws_chars": raw_non_ws,
+                    "parsed_non_ws_chars": parsed_non_ws,
+                    "coverage_ratio": coverage_ratio,
+                    "missing_line_count": len(missing_lines),
+                    "missing_lines": missing_lines,
+                    "recovered_count": len(recovered_for_page),
+                }
+            )
+            new_uncertainty.append(
+                f"Page {pno}: native text coverage {coverage_ratio:.1%} < {threshold:.0%} "
+                f"({len(missing_lines)} missing line(s)); auto-recovered {len(recovered_for_page)} "
+                f"recovered_fallback block(s) with needs_review=true — visually verify via render."
+            )
+
+    # Rebuild kept_blocks in page order with guaranteed monotonic reading_order
+    rebuilt_blocks: list[dict[str, Any]] = []
+    for pno in sorted(blocks_by_page.keys()):
+        p_list = blocks_by_page[pno]
+        for idx, blk in enumerate(p_list, start=1):
+            blk["reading_order"] = idx
+            rebuilt_blocks.append(blk)
+
+    return {
+        "blocks": rebuilt_blocks,
+        "page_coverage": page_coverage,
+        "low_coverage_pages": low_coverage_pages,
+        "recovered_fallback_count": recovered_total,
+        "uncertainty": new_uncertainty,
+    }
 
 
 def check_latex_balance(expr: str) -> bool:
@@ -920,6 +1125,26 @@ def _extract_fitz_h_rules(page: Any) -> list[dict[str, float]]:
     return rules
 
 
+def _extract_fitz_raw_lines(page: Any) -> list[dict[str, Any]]:
+    """Extract raw native visual lines with exact bboxes for page-level coverage reconciliation."""
+    lines: list[dict[str, Any]] = []
+    try:
+        pdict = page.get_text("dict") or {}
+        for blk in pdict.get("blocks") or []:
+            if blk.get("type", 0) != 0:
+                continue
+            for ln in blk.get("lines") or []:
+                spans = ln.get("spans") or []
+                txt = clean_ligatures("".join(str(sp.get("text", "")) for sp in spans).strip())
+                if not txt:
+                    continue
+                bb = ln.get("bbox") or blk.get("bbox") or [0.0, 0.0, 0.0, 0.0]
+                lines.append({"text": txt, "bbox": [round(float(x), 1) for x in bb[:4]]})
+    except Exception:
+        pass
+    return lines
+
+
 def extract_pdf_pages(
     path: Path,
     mode: str,
@@ -927,11 +1152,12 @@ def extract_pdf_pages(
     ocr_dpi: int = 240,
     ocr_lang: str = "eng+chi_sim",
 ) -> dict[str, Any]:
-    """Extract pages, tables (native + booktabs + whitespace), OCR overlays, and health metrics."""
+    """Extract pages, tables (native + booktabs + whitespace), OCR overlays, raw coverage records, and health metrics."""
     caps = detect_backends()
     uncertainty: list[str] = []
     tables: list[dict[str, Any]] = []
     pages_blocks: list[tuple[int, float, float, list[dict[str, Any]]]] = []
+    raw_page_records: list[dict[str, Any]] = []
     page_health: list[dict[str, Any]] = []
     ocr_pages_applied: list[int] = []
     garbled_provenance: list[dict[str, Any]] = []
@@ -941,6 +1167,7 @@ def extract_pdf_pages(
         return {
             "backend": "missing_input",
             "pages_blocks": [],
+            "raw_page_records": [],
             "tables": [],
             "uncertainty": [f"Input file does not exist: {path}"],
             "page_health": [],
@@ -953,13 +1180,18 @@ def extract_pdf_pages(
     if path.suffix.lower() != ".pdf":
         raw = clean_ligatures(path.read_text(encoding="utf-8", errors="replace"))
         blks = []
+        raw_lines = []
         y = 40.0
         for para in [p.strip() for p in re.split(r"\n\s*\n", raw) if p.strip()]:
             blks.append({"bbox": [50.0, y, 540.0, y + 20.0], "text": para, "type": "paragraph", "garble_flags": [], "source": "text"})
+            for ln in para.splitlines():
+                if ln.strip():
+                    raw_lines.append({"text": ln.strip(), "bbox": [50.0, round(y, 1), 540.0, round(y + 14.0, 1)]})
             y += 28.0
         return {
             "backend": "text_fallback",
             "pages_blocks": [(1, 595.0, 842.0, blks)],
+            "raw_page_records": [{"page": 1, "page_w": 595.0, "page_h": 842.0, "raw_text": raw, "raw_lines": raw_lines, "is_native": True}],
             "tables": [],
             "uncertainty": [],
             "page_health": [{"page": 1, "native_chars": len(raw), "garbled": False, "needs_ocr": False}],
@@ -977,6 +1209,7 @@ def extract_pdf_pages(
             return {
                 "backend": "pymupdf",
                 "pages_blocks": [],
+                "raw_page_records": [],
                 "tables": [],
                 "uncertainty": ["PDF is encrypted and cannot be decrypted without password."],
                 "page_health": [],
@@ -1083,7 +1316,11 @@ def extract_pdf_pages(
                 prev_table_cols = len(rec["headers"])
                 prev_table_y1 = rec["bbox"][3]
 
-            # 4) Native text blocks + atomic table-internal deduplication
+            # 4) Capture raw native text/lines BEFORE table dedup & marginalia filtering (for coverage reconciliation)
+            raw_native_text = clean_ligatures(page.get_text("text") or "")
+            raw_native_lines = _extract_fitz_raw_lines(page)
+
+            # 5) Native text blocks + atomic table-internal deduplication
             raw_blks = page.get_text("blocks") or []
             p_blks: list[dict[str, Any]] = []
             for rb in raw_blks:
@@ -1134,11 +1371,22 @@ def extract_pdf_pages(
                     "ocr_applied": p_idx in ocr_pages_applied,
                 }
             )
+            raw_page_records.append(
+                {
+                    "page": p_idx,
+                    "page_w": pw,
+                    "page_h": ph,
+                    "raw_text": raw_native_text,
+                    "raw_lines": raw_native_lines,
+                    "is_native": len(re.sub(r"\s+", "", raw_native_text)) >= 40 and not (p_idx in ocr_pages_applied and page_chars < 80),
+                }
+            )
             pages_blocks.append((p_idx, pw, ph, p_blks))
 
         return {
             "backend": "pymupdf",
             "pages_blocks": pages_blocks,
+            "raw_page_records": raw_page_records,
             "tables": tables,
             "uncertainty": uncertainty,
             "page_health": page_health,
@@ -1202,10 +1450,21 @@ def extract_pdf_pages(
                         for pr in prov:
                             garbled_provenance.append({"page": p_idx, **pr})
                 page_health.append({"page": p_idx, "native_chars": len(txt.strip()), "garbled": pua_cid_stats(txt)["garbled"], "needs_ocr": needs_ocr, "ocr_applied": p_idx in ocr_pages_applied})
+                raw_page_records.append(
+                    {
+                        "page": p_idx,
+                        "page_w": pw,
+                        "page_h": ph,
+                        "raw_text": txt,
+                        "raw_lines": [],
+                        "is_native": len(re.sub(r"\s+", "", txt)) >= 40,
+                    }
+                )
                 pages_blocks.append((p_idx, pw, ph, p_blks))
         return {
             "backend": "pdfplumber",
             "pages_blocks": pages_blocks,
+            "raw_page_records": raw_page_records,
             "tables": tables,
             "uncertainty": uncertainty,
             "page_health": page_health,
@@ -1238,10 +1497,21 @@ def extract_pdf_pages(
                 y += 25.0
             needs_ocr = len(cleaned_pg.strip()) < 80 or pua_cid_stats(cleaned_pg)["garbled"]
             page_health.append({"page": p_idx, "native_chars": len(cleaned_pg.strip()), "garbled": pua_cid_stats(cleaned_pg)["garbled"], "needs_ocr": needs_ocr, "ocr_applied": False})
+            raw_page_records.append(
+                {
+                    "page": p_idx,
+                    "page_w": 595.0,
+                    "page_h": 842.0,
+                    "raw_text": cleaned_pg,
+                    "raw_lines": [],
+                    "is_native": len(re.sub(r"\s+", "", cleaned_pg)) >= 40,
+                }
+            )
             pages_blocks.append((p_idx, 595.0, 842.0, p_blks))
         return {
             "backend": "pdftotext",
             "pages_blocks": pages_blocks,
+            "raw_page_records": raw_page_records,
             "tables": tables,
             "uncertainty": uncertainty,
             "page_health": page_health,
@@ -1255,6 +1525,7 @@ def extract_pdf_pages(
     return {
         "backend": "unavailable",
         "pages_blocks": [],
+        "raw_page_records": [],
         "tables": [],
         "uncertainty": uncertainty,
         "page_health": [],
@@ -1269,7 +1540,9 @@ def render_markdown(blocks: list[dict[str, Any]], tables: list[dict[str, Any]]) 
     lines: list[str] = []
     for b in blocks:
         src_tag = f" source={b.get('source', 'native')}" if b.get("source") and b.get("source") != "native" else ""
-        anchor = f"<!-- {b['block_id']} page={b['page']} bbox={b['bbox']}{src_tag} -->"
+        rev_tag = " needs_review=true" if b.get("needs_review") else ""
+        btype_tag = f" block_type={b['block_type']}" if b.get("block_type") else ""
+        anchor = f"<!-- {b['block_id']} page={b['page']} bbox={b['bbox']}{src_tag}{btype_tag}{rev_tag} -->"
         if b.get("type") == "heading":
             lines.append(f"{'#' * int(b.get('level', 2))} {b['text']}\n{anchor}\n")
         else:
@@ -1411,24 +1684,122 @@ def run_self_test() -> int:
     assert pua_cid_stats("clean text")["garbled"] is False
     assert check_latex_balance(r"\left( x \right)") and not check_latex_balance(r"\left( x")
 
-    print("pdf_parser_toolkit.py V3 self-test PASSED")
+    # 8. Safer Header/Footer Filter: NEVER drop footnotes, captions, equations, or sentence continuations in top/bottom bands
+    protected_pages = [
+        (
+            1,
+            600.0,
+            800.0,
+            [
+                {"bbox": [40, 20, 560, 38], "text": "Journal of Catalysis Vol. 1", "type": "paragraph", "garble_flags": []},
+                {"bbox": [40, 715, 560, 732], "text": "* Corresponding author: prof@uni.edu", "type": "paragraph", "garble_flags": []},
+                {"bbox": [40, 735, 560, 750], "text": "Fig. 2. Catalyst stability over 50 h.", "type": "paragraph", "garble_flags": []},
+                {"bbox": [40, 752, 560, 768], "text": "k = A exp(-Ea / RT) (1)", "type": "paragraph", "garble_flags": []},
+                {"bbox": [280, 772, 320, 788], "text": "1", "type": "paragraph", "garble_flags": []},
+            ],
+        ),
+        (
+            2,
+            600.0,
+            800.0,
+            [
+                {"bbox": [40, 20, 560, 38], "text": "Journal of Catalysis Vol. 2", "type": "paragraph", "garble_flags": []},
+                {"bbox": [40, 715, 560, 732], "text": "* Corresponding author: prof@uni.edu", "type": "paragraph", "garble_flags": []},
+                {"bbox": [40, 735, 560, 750], "text": "1 Footnote explaining buffer pH calibration.", "type": "paragraph", "garble_flags": []},
+                {"bbox": [40, 752, 560, 768], "text": "indicating that the reaction follows first-order kinetics.", "type": "paragraph", "garble_flags": []},
+                {"bbox": [280, 772, 320, 788], "text": "2", "type": "paragraph", "garble_flags": []},
+            ],
+        ),
+        (
+            3,
+            600.0,
+            800.0,
+            [
+                {"bbox": [40, 20, 560, 38], "text": "Journal of Catalysis Vol. 3", "type": "paragraph", "garble_flags": []},
+                {"bbox": [40, 715, 560, 732], "text": "* Corresponding author: prof@uni.edu", "type": "paragraph", "garble_flags": []},
+                {"bbox": [40, 735, 560, 750], "text": "† Values averaged over triplicate kinetic runs.", "type": "paragraph", "garble_flags": []},
+                {"bbox": [40, 752, 560, 768], "text": "表 1 不同温度下的催化转化率对比", "type": "paragraph", "garble_flags": []},
+                {"bbox": [280, 772, 320, 788], "text": "3", "type": "paragraph", "garble_flags": []},
+            ],
+        ),
+    ]
+    prot_kept, prot_marg = isolate_marginalia(protected_pages)
+    prot_kept_texts = [b["text"] for b in prot_kept]
+    prot_marg_texts = [m["text"] for m in prot_marg]
+    assert any("* Corresponding author" in t for t in prot_kept_texts), f"Footnote dropped into marginalia: {prot_marg_texts}"
+    assert any("Fig. 2." in t for t in prot_kept_texts), f"Caption dropped into marginalia: {prot_marg_texts}"
+    assert any("k = A exp(-Ea / RT) (1)" in t for t in prot_kept_texts), f"Equation dropped into marginalia: {prot_marg_texts}"
+    assert any("1 Footnote explaining" in t for t in prot_kept_texts), f"Numbered footnote dropped: {prot_marg_texts}"
+    assert any("indicating that the reaction" in t for t in prot_kept_texts), f"Sentence continuation dropped: {prot_marg_texts}"
+    assert any("† Values averaged" in t for t in prot_kept_texts), f"Dagger footnote dropped: {prot_marg_texts}"
+    assert any("表 1 不同温度下的催化转化率对比" in t for t in prot_kept_texts), f"ZH table caption dropped: {prot_marg_texts}"
+    assert len(prot_marg) == 6, f"Only 3 running headers + 3 page numbers should be isolated, got {prot_marg}"
+
+    # 9. Page-Level Coverage Reconciliation & Missing-Line Auto-Recovery
+    raw_p1_lines = [
+        {"text": "1. Experimental Section", "bbox": [50.0, 80.0, 260.0, 96.0]},
+        {"text": "Catalytic hydrogenation was performed in a fixed-bed stainless steel reactor at 350 C and 2.5 MPa.", "bbox": [50.0, 110.0, 540.0, 126.0]},
+        {"text": "Product streams were analyzed online by gas chromatography equipped with FID and TCD detectors.", "bbox": [50.0, 132.0, 540.0, 148.0]},
+        {"text": "Fig. 4. In-situ XRD diffractograms of spent Ru/TiO2 catalyst after 50 h stability testing.", "bbox": [50.0, 680.0, 540.0, 696.0]},
+        {"text": "* Supplementary kinetic raw data are archived in Table S2 with standard error bounds.", "bbox": [50.0, 720.0, 540.0, 736.0]},
+    ]
+    raw_records = [
+        {
+            "page": 1,
+            "page_w": 600.0,
+            "page_h": 800.0,
+            "raw_text": "\n".join(x["text"] for x in raw_p1_lines),
+            "raw_lines": raw_p1_lines,
+            "is_native": True,
+        },
+        {
+            "page": 2,
+            "page_w": 600.0,
+            "page_h": 800.0,
+            "raw_text": "2. Conclusion\nThe bifunctional catalyst achieved 91.6% yield over 50 h without measurable deactivation.",
+            "raw_lines": [
+                {"text": "2. Conclusion", "bbox": [50.0, 80.0, 200.0, 96.0]},
+                {"text": "The bifunctional catalyst achieved 91.6% yield over 50 h without measurable deactivation.", "bbox": [50.0, 110.0, 540.0, 126.0]},
+            ],
+            "is_native": True,
+        },
+    ]
+    partial_kept = [
+        {"block_id": "p1_b01", "page": 1, "bbox": [50.0, 80.0, 260.0, 96.0], "type": "heading", "reading_order": 1, "text": "1. Experimental Section", "garble_flags": [], "source": "native"},
+        {"block_id": "p1_b02", "page": 1, "bbox": [50.0, 110.0, 540.0, 148.0], "type": "paragraph", "reading_order": 2, "text": "Catalytic hydrogenation was performed in a fixed-bed stainless steel reactor at 350 C and 2.5 MPa.\nProduct streams were analyzed online by gas chromatography equipped with FID and TCD detectors.", "garble_flags": [], "source": "native"},
+        {"block_id": "p2_b01", "page": 2, "bbox": [50.0, 80.0, 200.0, 96.0], "type": "heading", "reading_order": 1, "text": "2. Conclusion", "garble_flags": [], "source": "native"},
+        {"block_id": "p2_b02", "page": 2, "bbox": [50.0, 110.0, 540.0, 126.0], "type": "paragraph", "reading_order": 2, "text": "The bifunctional catalyst achieved 91.6% yield over 50 h without measurable deactivation.", "garble_flags": [], "source": "native"},
+    ]
+    cov_res = reconcile_page_coverage(raw_records, partial_kept, tables=[], marginalia=[], threshold=0.88, auto_recover=True)
+    assert len(cov_res["low_coverage_pages"]) == 1, f"Expected page 1 flagged as low coverage: {cov_res}"
+    lcp = cov_res["low_coverage_pages"][0]
+    assert lcp["page"] == 1 and lcp["coverage_ratio"] < 0.88 and lcp["missing_line_count"] == 2 and lcp["recovered_count"] == 2, f"Unexpected low_coverage_pages entry: {lcp}"
+    rec_blocks = [b for b in cov_res["blocks"] if b.get("block_type") == "recovered_fallback"]
+    assert len(rec_blocks) == 2 and all(b.get("needs_review") is True and b.get("page") == 1 and len(b.get("bbox", [])) == 4 for b in rec_blocks), f"Recovered fallback blocks invalid: {rec_blocks}"
+    p1_orders = [b["reading_order"] for b in cov_res["blocks"] if b["page"] == 1]
+    assert p1_orders == [1, 2, 3, 4], f"Reading order must stay strictly monotonic after recovery: {p1_orders}"
+    assert len(cov_res["uncertainty"]) == 1
+
+    print("pdf_parser_toolkit.py V4 self-test PASSED (XY-Cut, sparse-2-col, safer marginalia, booktabs/whitespace tables, OCR overlay, coverage reconciliation & auto-recovery verified)")
     return 0
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="Scientific PDF parser toolkit (V3) for Reading-01.")
+    ap = argparse.ArgumentParser(description="Scientific PDF parser toolkit (V4) for Reading-01.")
     sub = ap.add_subparsers(dest="cmd")
 
     p_probe = sub.add_parser("probe", help="Inspect runtime backends and per-page PDF health")
     p_probe.add_argument("--input", required=True, help="Input PDF or text path")
     p_probe.add_argument("--out", help="Optional JSON output path for probe report")
 
-    p_parse = sub.add_parser("parse", help="Parse PDF/text into structured JSON IR + Markdown")
+    p_parse = sub.add_parser("parse", help="Parse PDF/text into structured JSON IR + Markdown with coverage reconciliation")
     p_parse.add_argument("--input", required=True, help="Input PDF or text path")
     p_parse.add_argument("--mode", choices=["auto", "native", "ocr"], default="auto", help="Extraction mode")
     p_parse.add_argument("--ocr-pages", default=None, help="Explicit 1-indexed pages for OCR overlay, e.g. '1,3-5'")
     p_parse.add_argument("--ocr-dpi", type=int, default=240, help="Rasterization DPI for OCR (default: 240)")
     p_parse.add_argument("--ocr-lang", default="eng+chi_sim", help="Tesseract language spec (default: eng+chi_sim)")
+    p_parse.add_argument("--coverage-threshold", type=float, default=0.88, help="Min native-page char coverage ratio before flagging/recovery (default: 0.88)")
+    p_parse.add_argument("--no-auto-recover", action="store_true", help="Disable appending recovered_fallback blocks on low-coverage pages")
     p_parse.add_argument("--out-json", required=True, help="Output path for document_structure.json")
     p_parse.add_argument("--out-md", required=True, help="Output path for parsed_document.md")
 
@@ -1439,7 +1810,7 @@ def main() -> int:
     p_render.add_argument("--max-pages", type=int, default=10, help="Max pages when --pages omitted (default: 10)")
     p_render.add_argument("--out-dir", required=True, help="Output directory for page_NNN.png files")
 
-    ap.add_argument("--self-test", action="store_true", help="Run built-in V3 unit self-test")
+    ap.add_argument("--self-test", action="store_true", help="Run built-in V4 unit self-test")
     args = ap.parse_args()
 
     if args.self_test:
@@ -1483,10 +1854,20 @@ def main() -> int:
             ocr_lang=args.ocr_lang,
         )
         kept, marg = isolate_marginalia(res["pages_blocks"])
+        cov = reconcile_page_coverage(
+            res.get("raw_page_records") or [],
+            kept,
+            res["tables"],
+            marg,
+            threshold=args.coverage_threshold,
+            auto_recover=not args.no_auto_recover,
+        )
+        kept = cov["blocks"]
+        all_uncertainty = list(res["uncertainty"]) + list(cov["uncertainty"])
         sections, equations = build_sections_and_equations(kept)
         total_chars = sum(len(b["text"]) for b in kept)
         ir = {
-            "schema_version": "reading-pdf-parser/v3",
+            "schema_version": "reading-pdf-parser/v4",
             "source_file": inp.name,
             "backend_used": res["backend"],
             "page_count": len(res["pages_blocks"]),
@@ -1496,14 +1877,19 @@ def main() -> int:
                 "deduped_table_blocks": res["deduped_table_blocks"],
                 "garbled_blocks_remaining": sum(1 for b in kept if "pua_cid_garbled" in (b.get("garble_flags") or [])),
                 "tables_by_method": dict(Counter(t.get("extraction_method", "native") for t in res["tables"])),
+                "coverage_threshold": args.coverage_threshold,
+                "low_coverage_page_count": len(cov["low_coverage_pages"]),
+                "recovered_fallback_blocks": cov["recovered_fallback_count"],
+                "page_coverage": cov["page_coverage"],
             },
+            "low_coverage_pages": cov["low_coverage_pages"],
             "sections": sections,
             "blocks": kept,
             "tables": res["tables"],
             "equations": equations,
             "marginalia": marg,
             "garbled_provenance": res["garbled_provenance"],
-            "uncertainty": res["uncertainty"],
+            "uncertainty": all_uncertainty,
         }
         Path(args.out_json).parent.mkdir(parents=True, exist_ok=True)
         Path(args.out_json).write_text(json.dumps(ir, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -1511,7 +1897,8 @@ def main() -> int:
         Path(args.out_md).write_text(render_markdown(kept, res["tables"]), encoding="utf-8")
         print(
             f"Parsed {len(kept)} blocks, {len(sections)} sections, {len(res['tables'])} tables, "
-            f"{len(equations)} equations, {len(res['ocr_pages_applied'])} OCR page(s)."
+            f"{len(equations)} equations, {len(res['ocr_pages_applied'])} OCR page(s), "
+            f"{len(cov['low_coverage_pages'])} low-coverage page(s) ({cov['recovered_fallback_count']} recovered_fallback)."
         )
         return 0
 

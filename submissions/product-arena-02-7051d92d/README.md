@@ -1,30 +1,31 @@
-# Writing-02: Academic Language Polisher (`writing-academic-polisher`)
+# Writing-02: Academic Language Polisher (`writing-academic-polisher` v4.0)
 
-Zero-dependency academic language polishing Skill with deterministic clause-level hedge/negation migration detection, invariant conservation, scientific whitelist exemptions, register-aware checks, and Harbor contract verification (`product-arena-02-7051d92d`).
+Zero-dependency academic language polishing Skill with lexical-Jaccard clause-migration disambiguation, direct text/Markdown/LaTeX/JSON auditing, 4-register transformation playbook (`journal` / `grant` / `abstract` / `rebuttal`), invariant conservation, scientific whitelist exemptions, and Harbor contract verification (`product-arena-02-7051d92d`).
 
-## Architecture & Open-Source Synthesis
+## V4 Key Upgrades
 
-Synthesizes proven academic editing safeguards from `binary-husky/gpt_academic` (syntax-aware LaTeX/Markdown masking & dual complete-text + revision-table deliverables) and `bahayonghang/academic-writing-skills` (two-layer `[Script]` vs `[LLM]` epistemic separation, symmetric stance fidelity, terminology governance, and de-AI checks):
-
-- **Syntax-Safe Tokenizer (`polish_auditor.py tokenize`)**: Masks fenced/inline code, LaTeX math, `\cite{}`/`\ref{}`, URLs, and float references before splitting into indexed sentences (`S001`, `S002`, ...) and extracting EN/ZH acronyms + protected tokens.
-- **Clause-Level Hedge & Negation Migration Detector (`polish_auditor.py audit`)**: Splits original and revised prose into aligned clauses (`;`, `.`, `。`, `；`, `, whereas `, `, while `, `, but `, `, however `, `，但`, `，而`) and catches cross-clause hedge or negation shifts (`clause_hedge_migration`, `clause_negation_migration`) even when whole-paragraph marker counts remain unchanged.
-- **Strict Gate (`--strict`), Scientific Whitelist & Register Audits**:
-  - Enforces exact conservation of numbers, signs, paired units (`350 °C` vs `350 K`), citations, cross-refs, LaTeX math, negation polarity, and locked/banned glossary terms.
-  - Detects newly introduced EN/ZH AI hype clichés (`delve`, `tapestry`, `realm`, `groundbreaking`, `game-changer`, `paramount`, `testament`, `unlock`, `ever-evolving`, `毋庸置疑`, `前所未有`, `里程碑式`, `具有深远意义`) while exempting legitimate scientific phrases (`绝对误差`, `绝对温度`, `显著性`, `p < 0.05`, `statistical significance`, `absolute error`).
-  - Supports `--register journal|grant|abstract|response` (contractions, first-person overuse, grant tense inflation, defensive rebuttal tone, length-delta bounds) and sentence-level edit-ledger completeness (`--revisions`).
-  - Always outputs `"meaning_check": "NEEDS-LLM"`; under `--strict`, exits `0` when clean, `1` on hard errors, and `2` on unreviewed warnings.
+- **Smart Clause-Migration Disambiguation (`polish_auditor.py`)**: Uses content-word Jaccard overlap (excluding hedges, negations, and stopwords) to align original and revised clauses before flagging `clause_hedge_migration` or `clause_negation_migration`:
+  - Legitimate syntactic fronting/reordering (e.g., `"Although Catalyst X may reduce side-products, conversion stayed stable."` → `"Conversion remained stable, although Catalyst X may reduce side-products."`) aligns clauses cleanly and **passes with 0 errors** (`reordered_clauses_preserved`).
+  - Genuine cross-clause hedge/negation swaps on aligned clauses (e.g., `Method A may improve yield; Method B did not change` → `Method A improves yield; Method B may not change`) fire a hard **`ERROR`** (exit code `1`).
+  - Ambiguous clause splits/merges (clause count changed) emit a **`REVIEW_REQUIRED`** warning (exit code `2` under `--strict`) instead of a false-positive `ERROR`.
+- **Direct Input Support**: `audit` accepts plain text, Markdown, LaTeX, OR `result.json` directly (automatically extracting revised text and `revision_table` / edit ledger from JSON).
+- **4-Register Transformation Playbook**: Built-in editing guidance and deterministic checks for `journal`, `grant`, `abstract`, and `rebuttal` (CLI also accepts `response` as an alias).
+- **Invariants, Scientific Whitelist & EN+ZH AI Cliché Guard**:
+  - 100% conservation of numbers, signs, paired units (`350 °C` vs `350 K`), citations, cross-refs, LaTeX math, negation polarity, and locked/banned glossary terms.
+  - Built-in whitelist exemptions for `绝对误差`, `绝对温度`, `统计显著性`, `p < 0.05`, `statistical significance`, `absolute error`.
+  - Always outputs `"meaning_check": "NEEDS-LLM"`; `--strict` exits `0` (clean), `1` (hard errors), `2` (warnings).
 
 ## Directory Layout
 
 ```text
 product-arena-02-7051d92d/
-├── SKILL.md                                    # Agent entry point (contract-first bilingual SOP)
+├── SKILL.md                                    # Agent entry point (3-step direct SOP + 4-register playbook)
 ├── README.md                                   # Architecture, usage & verification overview
 ├── scripts/
-│   ├── polish_auditor.py                       # Zero-dependency tokenizer & strict clause-aware auditor
+│   ├── polish_auditor.py                       # Zero-dependency tokenizer & V4 smart clause-aware auditor
 │   └── verify_contract.py                      # Recursive output_contract & case_id verifier
 ├── references/
-│   ├── field_checklist.md                      # Boundary-trap checklist (script vs LLM responsibilities)
+│   ├── field_checklist.md                      # Boundary-trap checklist (fronting vs swap, whitelist, --strict)
 │   └── polishing_rubric_and_hedging.md         # 8 edit categories, 6-rung certainty ladder & genre matrix
 └── examples/
     └── minimal_example.md                      # Synthetic walkthrough (示例 — 非正式评测答案)
@@ -42,19 +43,17 @@ product-arena-02-7051d92d/
 ## Quick CLI Reference
 
 ```bash
-# 1. Tokenize manuscript with syntax protection & acronym extraction
+# 1. (Optional) Tokenize manuscript with syntax protection & acronym extraction
 python3 -B scripts/polish_auditor.py tokenize --input /input/manuscript.md --out /app/work/tokenized.json
 
-# 2. Run strict clause-aware, register-aware, and invariant audit
+# 2. Run strict direct-on-JSON (or direct-on-Markdown) audit
 python3 -B scripts/polish_auditor.py audit \
   --original /input/manuscript.md \
-  --revised /app/output/polished_manuscript.md \
+  --revised /app/output/result.json \
   --glossary /app/work/glossary.json \
-  --revisions /app/work/revisions.json \
   --register journal \
   --strict \
   --case /input/case.json \
-  --result /app/output/result.json \
   --report /app/work/audit_report.json
 
 # 3. Verify final /app/output/result.json against /input/case.json

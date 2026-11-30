@@ -1,14 +1,15 @@
-# 边界现场核对卡 — Writing-13（子目录主文件、SHA-256 收敛与视觉巡检）
+# 边界现场核对卡 — Writing-13 V4（双模式写作/排错、自动主文件发现、容器字体与视觉巡检）
 
 - **典型陷阱（虚构示意）**：
-  1. 主文件位于子目录（如 `chapters/main.tex` 或 `src/paper.tex`），直接在其所在目录编译丢失根目录的 `.bib`/图片或污染原始 `/input` 目录。
-  2. 只编译一遍留下 `[?]` / `??` 交叉引用与未更新目录；或 BibLaTeX 检索 `biblatex.cfg` 等可选配置产生无害日志噪音干扰排错。
-  3. 编译退出码为 0，但宽表在 PDF 中严重溢出页边、公式断行异常、或存在语义错误（如正文把半径误写为直径）。
-- **脚本自动处理（`scripts/latex_build_and_audit.py`）**：
-  1. `probe` 探测 `xelatex`/`pdflatex`/`lualatex`/`bibtex`/`biber`/`chktex`/`pdftoppm`/`gs`/`fc-list` 路径与可用中文字体，并按 `% !TEX program` > `xeCJK`/`ctex`/`fontspec` > CJK 正文优先级给出推荐引擎。
-  2. `static-audit` 递归跟踪 `\input`/`\include`/`\subfile`，按精确 `file:line` 拦截宏包顺序冲突（`cleveref` 晚于 `hyperref`、`float` 早于 `hyperref`、`xeCJK`/`ctex` 禁用 `inputenc`、冲突重复 `\usepackage`）、环境失配、重复 `\label`、未解析 `\ref`/`\cite`、缺失 `\includegraphics`、`tabular`/`tabularx` 列数溢出以及 `$`/`\[...\]`/`\left`/`\right` 数学定界符失衡。
-  3. `build` 将完整工程根目录复制到隔离临时目录，保留子目录相对路径并注入 `TEXINPUTS`/`BIBINPUTS`，强制 `--timeout` 截止时间，基于 `.aux`/`.bbl`/`.toc`/`.lof`/`.lot`/`.out` 的 SHA-256 哈希稳定 + `.log` rerun 信号完成真实多遍收敛；自动分离 `root_cause` 与 `cascade` 错误、过滤 BibLaTeX 可选配置噪音，输出源码/PDF SHA-256、页数并调用 `pdftoppm -r 150 -png` 渲染预览图。
+  1. 从零写 LaTeX 时直接用死板 `tabular` 导致宽表严重溢出页边，或把 `\label` 写在 `\caption` 前导致引用编号错乱，或在 XeLaTeX 中误加 `\usepackage[utf8]{inputenc}`。
+  2. 容器内未安装 Windows/macOS 专有中文字体（如 `SimSun`、`STSong`），导致 XeLaTeX 报 `Package fontspec Error: The font ... cannot be found`。
+  3. 工程主文件命名各异（`main.tex`、`paper.tex`、`manuscript.tex` 或位于子目录），或使用 `IEEEtran`/`acmart`/`revtex4-2` 等期刊模板自定义 `\newcolumntype` 与内联 `\bibitem`。
+  4. 编译退出码为 0 但只编了一遍留下 `[?]`/`??`，或正文公式/表格数值与原始输入材料不符。
+- **脚本自动处理（`scripts/latex_build_and_audit.py` V4）**：
+  1. **自动主文件发现**：`probe`、`static-audit`、`build` 的 `--tex` 均可选；传入 `--project-root` 即可自动定位含 `\documentclass` + `\begin{document}` 的主文件（自动排除纯 `\input` 章节片段与 `subfiles` 子文件）。
+  2. **期刊模板容错静态审计 (`static-audit`)**：严格拦截 `error`（环境失配、`cleveref` 早于 `hyperref`、`xeCJK`/`ctex` 混用 `inputenc`、缺图、`tabular` 列溢出、数学定界符失衡、重复 `\label`），同时兼容 `IEEEtran`/`acmart`/`llncs`/`revtex4-2`/`ctexart`、自定义 `\newcolumntype`、表内嵌套 `cases`/`matrix` 与内联 `\bibitem`。
+  3. **容器韧性构建 (`build`)**：隔离临时目录多遍 SHA-256 收敛编译；遇缺字体自动查 `fc-list :lang=zh` 输出 `suggested_cjk_font_replacement` 与 `auto_fix_hints[]`；即使有告警或 Overfull 仍完整导出 `.pdf`、`.log`、PNG 预览及 `max_overfull_pt` + `overfull_locations[]`。
 - **Agent 必须执行的视觉、语义与契约裁定**：
-  1. 打开渲染 PNG 并对照 `Overfull \hbox`（pt 溢出量）检查宽表裁切、公式断行、图题位置与中文缺字。
-  2. 语义正确性不能靠编译返回 0 替代，须对照原始底稿/数据逐项核验公式符号、表内数值与模板必填项。
+  1. 查看渲染 PNG 并对照 `max_overfull_pt` 与 `overfull_locations[]` 确认无宽表裁切、无公式溢出、无中文缺字。
+  2. 编译返回 0 不等于语义正确，须逐项核对公式符号、表格数值、单位与原始输入完全一致。
   3. 最终交付前运行 `scripts/verify_contract.py /input/case.json /app/output/result.json` 校验契约。

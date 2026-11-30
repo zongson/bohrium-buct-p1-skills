@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Zero-dependency Methods & Experiments multi-format extractor (planned vs observed + exact Fraction SI equivalence) & 6-pillar reproducibility auditor (Writing-09 V3)."""
+"""Zero-dependency Methods & Experiments multi-format extractor (planned vs observed + exact Fraction SI equivalence), bidirectional table-vs-prose reconciler, & 6-pillar reproducibility auditor (Writing-09 V4)."""
 
 from __future__ import annotations
 
@@ -19,18 +19,22 @@ SKIP_DIRS = {"__pycache__", ".git", ".venv", "venv", "node_modules"}
 KEY_ALIASES = {
     "lr": "learning_rate",
     "learning-rate": "learning_rate",
+    "learning rate": "learning_rate",
     "init_lr": "learning_rate",
     "base_lr": "learning_rate",
     "bs": "batch_size",
     "batch-size": "batch_size",
+    "batch size": "batch_size",
     "train_batch_size": "batch_size",
     "seed": "random_seed",
     "random-seed": "random_seed",
+    "random seed": "random_seed",
     "epoch": "epochs",
     "num_epochs": "epochs",
     "max_epochs": "epochs",
     "wd": "weight_decay",
     "weight-decay": "weight_decay",
+    "weight decay": "weight_decay",
     "max_len": "max_length",
     "seq_len": "max_length",
     "temp": "temperature",
@@ -149,6 +153,7 @@ QTY_EXACT_RE = re.compile(
 QTY_INLINE_RE = re.compile(
     rf"(?<![A-Za-z0-9_.\-])([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)(?:\s*({UNIT_ALTERNATION})(?![A-Za-z0-9_/]))?(?![A-Za-z0-9_])"
 )
+QTY_GROUP_PAT = rf"([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)(?:\s*({UNIT_ALTERNATION})(?![A-Za-z0-9_/]))?"
 
 # Parameter extraction patterns
 KV_LINE_RE = re.compile(
@@ -173,7 +178,7 @@ OBSERVED_LINE_RE = re.compile(
     re.IGNORECASE,
 )
 
-# 6 Mandatory Reproducibility Pillars (exact V3 names)
+# 6 Mandatory Reproducibility Pillars
 MANDATORY_PILLARS: list[tuple[str, re.Pattern[str]]] = [
     (
         "problem_and_method",
@@ -235,19 +240,42 @@ BOILERPLATE_LIMITATION_RE = re.compile(
 
 MISSING_MARKER_RE = re.compile(r"\[MISSING:\s*author_confirm(?:\s*[-:]\s*([^\]]+))?\]", re.I)
 
-IGNORE_PROSE_NUM_CTX_RE = re.compile(
-    r"(?:^\s*#{1,6}\s|^\s*\d+\.\s|\b(?:Step|Table|Tab\.|Figure|Fig\.|Eq\.|Equation|Section|Sec\.|Appendix|Algorithm|Alg\.|Listing|Phase|Pass|Pillar|Q)\s*\(?$|\[\s*$)",
+# Benign structural/reference exemptions for zero-false-positive prose number auditing (V4)
+FILE_LINE_REF_RE = re.compile(r"[A-Za-z0-9_./\-]+\.[a-zA-Z]{1,6}:\d+")
+SECTION_OBJ_REF_RE = re.compile(
+    r"\b(?:Sections?|Secs?\.|Tables?|Tabs?\.|Figures?|Figs?\.|Eqs?\.|Equations?|Steps?|Algorithms?|Algs?\.|Appendix|Appendices|Listings?|Phases?|Passes|Pass|Pillars?|Stages?|Cases?|Parts?|Questions?|Q)\s*"
+    r"\(?[A-Z]?\d+(?:\.\d+)*\)?(?:\s*(?:and|&|,|[-–—])\s*\(?[A-Z]?\d+(?:\.\d+)*\)?)*",
     re.I,
 )
+ZH_OBJ_REF_RE = re.compile(r"(?:第\s*\d+(?:\.\d+)*\s*[章节步阶段项条]|(?:表|图|公式|步骤|算法|支柱)\s*\d+(?:\.\d+)*)")
+MULTI_DOT_NUM_RE = re.compile(r"(?<![A-Za-z0-9_])\d+\.\d+\.\d+(?:\.\d+)*\b")
+CITATION_BRACKET_RE = re.compile(r"\[\s*\d+(?:\s*[-–—,]\s*\d+)*\s*\]")
+LIST_MARKER_RE = re.compile(r"^\s*(?:>\s*)?(?:\(\d+\)|\d+[.)、]|（\d+）)\s+")
+TABLE_INDEX_CELL_RE = re.compile(r"^\s*\|\s*\d+\s*\|")
+STRUCTURAL_NOUN_AFTER_RE = re.compile(
+    r"^\s*(?:pillars?|splits?|stages?|steps?|tables?|figures?|sections?|phases?|parts?|items?|checks?|columns?|rows?|questions?|cases?|rules?|modes?|tables|支柱|阶段|步骤|划分|表|图|节|项|列|行|问题|规则)\b",
+    re.I,
+)
+IGNORE_PROSE_NUM_CTX_RE = re.compile(
+    r"(?:^\s*#{1,6}\s|^\s*\d+[.)]\s|\b(?:Step|Table|Tab\.|Figure|Fig\.|Eq\.|Equation|Section|Sec\.|Appendix|Algorithm|Alg\.|Listing|Phase|Pass|Pillar|Stage|Version|v|Q)\s*\(?$|\[\s*$)",
+    re.I,
+)
+
+# Markdown table parsing helpers
+MD_TABLE_SEP_RE = re.compile(r"^\s*\|?(?:\s*:?-{2,}:?\s*\|)+\s*:?-{2,}:?\s*\|?\s*$")
+NON_VALUE_COL_HDR_RE = re.compile(r"\b(canonical|source|provenance|file|status|verdict|scope|notes?|comment|trigger|impact|boundary|description|operation|condition)\b|规范|来源|出处|状态|说明|备注|条件|边界", re.I)
+EXACT_FRAC_RE = re.compile(rf"(?<![A-Za-z0-9_.\-])(\d+)/(\d+)(?:\s*({UNIT_ALTERNATION})(?![A-Za-z0-9_/]))?")
 
 STOP_KEYS = {
     "import", "from", "def", "class", "return", "if", "else", "elif", "for", "while", "try", "except",
     "true", "false", "none", "null", "http", "https", "file", "line", "note", "todo", "echo", "export",
+    "step", "item", "parameter", "baseline", "metric", "status", "source", "scope",
 }
 
 
 def norm_param_name(k: str) -> str:
-    low = k.strip().lower().replace("-", "_")
+    low = re.sub(r"\s+", "_", k.strip().strip("`*_\"'").lower()).replace("-", "_")
+    low = re.sub(r"_+", "_", low).strip("_")
     leaf = low.split(".")[-1]
     return KEY_ALIASES.get(low, KEY_ALIASES.get(leaf, low))
 
@@ -260,7 +288,7 @@ def frac_to_clean_str(f: Fraction) -> str:
 
 def parse_quantity(raw_str: str) -> dict[str, Any] | None:
     """Parse a numeric value (with optional SI unit) into exact canonical Fraction."""
-    s = raw_str.strip().strip("\"',;")
+    s = raw_str.strip().strip("\"',;`*")
     m = QTY_EXACT_RE.match(s)
     if not m:
         return None
@@ -296,6 +324,24 @@ def parse_quantity(raw_str: str) -> dict[str, Any] | None:
         "canonical_float": float(val),
         "raw_fraction": frac_to_clean_str(val),
     }
+
+
+def quantity_equiv_sigs(pq: dict[str, Any]) -> set[tuple[str, str]]:
+    """Return canonical exact-Fraction signature(s) for SI & percent/decimal equivalence matching."""
+    sigs: set[tuple[str, str]] = {(pq["dimension"], pq["canonical_fraction"])}
+    if pq["unit"] == "%":
+        try:
+            dec_frac = frac_to_clean_str(Fraction(pq["numeric_str"]) / Fraction(100))
+            sigs.add(("dimensionless", dec_frac))
+        except Exception:
+            pass
+    elif pq["dimension"] == "dimensionless":
+        try:
+            pct_frac = frac_to_clean_str(Fraction(pq["numeric_str"]) * Fraction(100))
+            sigs.add(("percent", pct_frac))
+        except Exception:
+            pass
+    return sigs
 
 
 def classify_origin_stage(rel_path: str, ext: str, line_text: str = "") -> str:
@@ -533,8 +579,8 @@ def extract_facts(input_dir: Path) -> dict[str, Any]:
 
 def render_param_table(facts: dict[str, Any]) -> str:
     lines = [
-        "| Parameter | Planned Value(s) | Observed Value(s) | Canonical (SI) | Source(s) | Status |",
-        "|---|---|---|---|---|---|",
+        "| Parameter | Planned | Observed | Canonical SI | Scope | Source (`file:line`) | Status |",
+        "|---|---|---|---|---|---|---|",
     ]
     conflict_map = {c["parameter"]: c["conflict_type"] for c in facts.get("conflicts", [])}
     equiv_set = {e["parameter"] for e in facts.get("equivalent_units_no_conflict", [])}
@@ -555,14 +601,154 @@ def render_param_table(facts: dict[str, Any]) -> str:
             status = "EQUIVALENT_UNITS"
         else:
             status = "OK"
-        lines.append(f"| `{k}` | `{p_vals}` | `{o_vals}` | `{canon}` | `{srcs}` | {status} |")
+        lines.append(f"| `{k}` | `{p_vals}` | `{o_vals}` | `{canon}` | `[scope]` | `{srcs}` | {status} |")
     return "\n".join(lines) + "\n"
+
+
+def _split_md_table_row(line: str) -> list[str]:
+    s = line.strip()
+    if s.startswith("|"):
+        s = s[1:]
+    if s.endswith("|"):
+        s = s[:-1]
+    return [c.strip() for c in s.split("|")]
+
+
+def parse_markdown_table_params(draft: str) -> tuple[dict[str, list[dict[str, Any]]], set[int]]:
+    """Parse Markdown tables in draft to extract (param_name -> numeric cell values) and table line numbers."""
+    lines = draft.splitlines()
+    table_lines: set[int] = set()
+    table_params: dict[str, list[dict[str, Any]]] = {}
+
+    i = 0
+    n = len(lines)
+    while i < n:
+        if i + 1 < n and "|" in lines[i] and MD_TABLE_SEP_RE.match(lines[i + 1]):
+            headers = _split_md_table_row(lines[i])
+            table_lines.add(i + 1)  # 1-based header line
+            table_lines.add(i + 2)  # 1-based separator line
+            # Identify numeric-value columns (skip Source/Status/Scope/Notes/Condition columns)
+            value_col_idxs = [
+                ci for ci in range(1, len(headers))
+                if not NON_VALUE_COL_HDR_RE.search(headers[ci])
+            ]
+            if not value_col_idxs and len(headers) > 1:
+                value_col_idxs = [1]
+
+            j = i + 2
+            while j < n and "|" in lines[j] and lines[j].strip():
+                lineno = j + 1
+                table_lines.add(lineno)
+                cells = _split_md_table_row(lines[j])
+                if len(cells) >= 2:
+                    raw_key = cells[0].strip().strip("`*_")
+                    if raw_key and not re.fullmatch(r"\d+", raw_key):
+                        pkey = norm_param_name(raw_key)
+                        if pkey and pkey not in STOP_KEYS and re.match(r"^[a-z][a-z0-9_]{1,42}$", pkey):
+                            for ci in value_col_idxs:
+                                if ci >= len(cells):
+                                    continue
+                                cell_clean = FILE_LINE_REF_RE.sub(" ", cells[ci])
+                                cell_clean = MISSING_MARKER_RE.sub(" ", cell_clean)
+                                for qm in QTY_INLINE_RE.finditer(cell_clean):
+                                    num_s = qm.group(1)
+                                    unit_s = qm.group(2) or ""
+                                    raw_tok = f"{num_s}%" if unit_s == "%" else (f"{num_s} {unit_s}".strip() if unit_s else num_s)
+                                    pq = parse_quantity(raw_tok)
+                                    if pq is not None:
+                                        table_params.setdefault(pkey, []).append({
+                                            "line": lineno,
+                                            "column": headers[ci] if ci < len(headers) else f"col_{ci}",
+                                            "raw_value": raw_tok,
+                                            "quantity": pq,
+                                            "sigs": quantity_equiv_sigs(pq),
+                                        })
+                j += 1
+            i = j
+        else:
+            i += 1
+    return table_params, table_lines
+
+
+def extract_prose_param_mentions(
+    draft: str,
+    table_lines: set[int],
+    candidate_keys: set[str],
+) -> dict[str, list[dict[str, Any]]]:
+    """Extract numeric parameter mentions from non-table prose lines for bidirectional reconciliation."""
+    prose_params: dict[str, list[dict[str, Any]]] = {}
+    # Build patterns for known parameter names (including aliases and space/hyphen variants)
+    alias_forms: dict[str, str] = {}
+    for k in candidate_keys:
+        if k and len(k) >= 2 and k not in STOP_KEYS:
+            alias_forms[k] = k
+            alias_forms[k.replace("_", " ")] = k
+            alias_forms[k.replace("_", "-")] = k
+    for ak, canon_k in KEY_ALIASES.items():
+        if canon_k in candidate_keys or ak in candidate_keys:
+            alias_forms[ak] = canon_k
+
+    # Sort longer forms first to prevent partial prefix matches
+    key_pats = sorted({re.escape(f) for f in alias_forms if len(f) >= 2}, key=len, reverse=True)
+    prose_kv_re = (
+        re.compile(
+            rf"(?<![A-Za-z0-9_\-])`?({'|'.join(key_pats)})`?\s*(?:=|[:：]|(?:is|was|of|set\s+to|equals?|to|at|为)\s+)\s*`?{QTY_GROUP_PAT}`?",
+            re.IGNORECASE,
+        )
+        if key_pats
+        else None
+    )
+
+    for lineno, line in enumerate(draft.splitlines(), start=1):
+        if lineno in table_lines:
+            continue
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        clean = FILE_LINE_REF_RE.sub(" ", line)
+        seen_on_line: set[tuple[str, str]] = set()
+
+        # 1. Explicit key=value in prose
+        for im in INLINE_KV_RE.finditer(clean):
+            nk = norm_param_name(im.group(1))
+            pq = parse_quantity(im.group(2))
+            if nk and nk not in STOP_KEYS and pq is not None:
+                raw_tok = pq["raw_value"]
+                if (nk, raw_tok) not in seen_on_line:
+                    seen_on_line.add((nk, raw_tok))
+                    prose_params.setdefault(nk, []).append({
+                        "line": lineno,
+                        "raw_value": raw_tok,
+                        "quantity": pq,
+                        "sigs": quantity_equiv_sigs(pq),
+                        "context": stripped[:140],
+                    })
+
+        # 2. Natural-language mentions of known parameters ("batch size of 128", "timeout is 6000 ms")
+        if prose_kv_re is not None:
+            for pm in prose_kv_re.finditer(clean):
+                matched_key = pm.group(1).strip().lower()
+                nk = alias_forms.get(matched_key, norm_param_name(matched_key))
+                num_s = pm.group(2)
+                unit_s = pm.group(3) or ""
+                raw_tok = f"{num_s}%" if unit_s == "%" else (f"{num_s} {unit_s}".strip() if unit_s else num_s)
+                pq = parse_quantity(raw_tok)
+                if nk and pq is not None and (nk, raw_tok) not in seen_on_line:
+                    seen_on_line.add((nk, raw_tok))
+                    prose_params.setdefault(nk, []).append({
+                        "line": lineno,
+                        "raw_value": raw_tok,
+                        "quantity": pq,
+                        "sigs": quantity_equiv_sigs(pq),
+                        "context": stripped[:140],
+                    })
+
+    return prose_params
 
 
 def _infer_missing_field(line: str, explicit_tag: str | None) -> str:
     if explicit_tag and explicit_tag.strip():
         return explicit_tag.strip()
-    # Look for "field_name: [MISSING..." or "| `field_name` | [MISSING..."
     m_tbl = re.search(r"\|\s*`?([A-Za-z0-9_\-\s\u4e00-\u9fff]{2,36})`?\s*\|[^|]*\[MISSING:", line)
     if m_tbl:
         return m_tbl.group(1).strip()
@@ -578,7 +764,7 @@ def audit_draft(
     case_doc: dict[str, Any] | None = None,
     result_doc: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Audit drafted Methods & Experiments against 6 pillars, exact SI provenance, leakage red flags, and clarification queue."""
+    """Audit drafted Methods & Experiments against 6 pillars, exact SI provenance, table-vs-prose consistency, leakage red flags, and clarification queue."""
     errors: list[str] = []
     warnings: list[str] = []
 
@@ -602,7 +788,63 @@ def audit_draft(
                 f"(planned={c.get('planned_values')}, observed={c.get('observed_values')})."
             )
 
-    # 3. Ungrounded prose-number detector (exact Fraction + SI equivalence aware!)
+    # 3. Bidirectional Markdown Table-vs-Prose & Table-vs-Facts Numeric Reconciliation (V4)
+    facts_params: dict[str, list[dict[str, Any]]] = facts.get("parameters") or {}
+    table_params, table_lines = parse_markdown_table_params(draft)
+    candidate_keys = set(table_params.keys()) | set(facts_params.keys())
+    prose_params = extract_prose_param_mentions(draft, table_lines, candidate_keys)
+
+    table_vs_prose_conflicts: list[dict[str, Any]] = []
+    seen_tvp: set[tuple[str, str, int]] = set()
+    for pkey, t_entries in sorted(table_params.items()):
+        t_sigs: set[tuple[str, str]] = set()
+        for te in t_entries:
+            t_sigs |= te["sigs"]
+        t_raws = sorted({te["raw_value"] for te in t_entries})
+        t_lines_list = sorted({te["line"] for te in t_entries})
+
+        # Facts values for context
+        f_occs = facts_params.get(pkey) or []
+        f_raws = sorted({o["raw_value"] for o in f_occs})
+        f_sigs: set[tuple[str, str]] = set()
+        for o in f_occs:
+            if o.get("is_numeric"):
+                pq_f = parse_quantity(o["raw_value"])
+                if pq_f is not None:
+                    f_sigs |= quantity_equiv_sigs(pq_f)
+
+        # 3a. Cross-check draft prose vs draft table (exact Fraction SI equivalence!)
+        for pe in prose_params.get(pkey, []):
+            if not (pe["sigs"] & t_sigs):
+                dedup_k = (pkey, pe["raw_value"], pe["line"])
+                if dedup_k not in seen_tvp:
+                    seen_tvp.add(dedup_k)
+                    conflict_rec = {
+                        "parameter": pkey,
+                        "table_values": t_raws,
+                        "table_lines": t_lines_list,
+                        "prose_value": pe["raw_value"],
+                        "prose_line": pe["line"],
+                        "facts_values": f_raws,
+                        "context": pe["context"],
+                        "reason": (
+                            f"Table reports {t_raws} (line(s) {t_lines_list}) while prose reports "
+                            f"'{pe['raw_value']}' (line {pe['line']}) for '{pkey}' (not SI-equivalent)."
+                        ),
+                    }
+                    table_vs_prose_conflicts.append(conflict_rec)
+                    warnings.append(f"Table-vs-prose numeric conflict on '{pkey}': {conflict_rec['reason']}")
+
+        # 3b. Cross-check draft table vs extracted_facts.json for parameter-value swap detection
+        if f_sigs:
+            for te in t_entries:
+                if not (te["sigs"] & f_sigs):
+                    warnings.append(
+                        f"Table-vs-facts mismatch on '{pkey}' at line {te['line']}: "
+                        f"table has '{te['raw_value']}' while source artifacts record {f_raws}."
+                    )
+
+    # 4. Ungrounded prose-number detector (exact Fraction + SI equivalence + V4 benign exemptions!)
     known_canon: set[tuple[str, str]] = {
         (str(pair[0]), str(pair[1])) for pair in (facts.get("artifact_canonical_quantities") or [])
     }
@@ -618,23 +860,56 @@ def audit_draft(
     if known_canon or known_raw_fracs:
         for lineno, line in enumerate(draft.splitlines(), start=1):
             stripped = line.strip()
-            if not stripped or stripped.startswith("#"):
+            if not stripped or stripped.startswith("#") or MD_TABLE_SEP_RE.match(stripped):
                 continue
-            # Strip code-style provenance paths like config.yaml:12 or run_01.log:4 so line numbers aren't flagged
-            clean_line = re.sub(r"[A-Za-z0-9_./\-]+\.[a-zA-Z]{1,6}:\d+", " ", line)
+            # Strip benign non-experimental numeric constructs before scanning
+            clean_line = FILE_LINE_REF_RE.sub(" ", line)
+            clean_line = LIST_MARKER_RE.sub(" ", clean_line)
+            clean_line = TABLE_INDEX_CELL_RE.sub("| |", clean_line)
+            clean_line = SECTION_OBJ_REF_RE.sub(" ", clean_line)
+            clean_line = ZH_OBJ_REF_RE.sub(" ", clean_line)
+            clean_line = CITATION_BRACKET_RE.sub(" ", clean_line)
+            clean_line = MULTI_DOT_NUM_RE.sub(" ", clean_line)
+
+            # Exempt grounded exact-fraction representations (e.g., 3/10000 or 1/1000 from Canonical SI column)
+            def _blank_grounded_frac(fm: re.Match[str]) -> str:
+                num_i, den_i = int(fm.group(1)), int(fm.group(2))
+                unit_f = fm.group(3) or ""
+                if den_i == 0:
+                    return fm.group(0)
+                fval = Fraction(num_i, den_i)
+                fstr = frac_to_clean_str(fval)
+                if unit_f and unit_f in UNIT_TABLE:
+                    dim_f, _, mult_f = UNIT_TABLE[unit_f]
+                    if (dim_f, frac_to_clean_str(fval * mult_f)) in known_canon:
+                        return " "
+                elif fstr in known_raw_fracs or ("dimensionless", fstr) in known_canon:
+                    return " "
+                return fm.group(0)
+
+            clean_line = EXACT_FRAC_RE.sub(_blank_grounded_frac, clean_line)
+
             for m in QTY_INLINE_RE.finditer(clean_line):
                 num_s = m.group(1)
                 unit_s = m.group(2) or ""
                 raw_tok = f"{num_s}%" if unit_s == "%" else (f"{num_s} {unit_s}".strip() if unit_s else num_s)
                 prefix = clean_line[: m.start()]
+                suffix = clean_line[m.end() :]
                 if IGNORE_PROSE_NUM_CTX_RE.search(prefix):
                     continue
-                # Skip bare citation years like (2024) or [2024]
-                if not unit_s and re.fullmatch(r"(?:19|20)\d{2}", num_s):
-                    after = clean_line[m.end() : m.end() + 2]
-                    if prefix.endswith(("(", "[", ", ")) or after.startswith((")", "]")):
+                # Exempt calendar years 1990-2030 when dimensionless (no unit)
+                if not unit_s and re.fullmatch(r"\d{4}", num_s):
+                    yr = int(num_s)
+                    if 1990 <= yr <= 2030:
                         continue
-                # Skip trivial small bare integers 0..10 and 100 ONLY when dimensionless (no unit!)
+                # Exempt bare citation years outside 1990-2030 inside parens/brackets e.g. (1986)
+                if not unit_s and re.fullmatch(r"(?:19|20)\d{2}", num_s):
+                    if prefix.endswith(("(", "[", ", ")) or suffix.startswith((")", "]")):
+                        continue
+                # Exempt structural document/workflow counts ("6 pillars", "3 splits", "2 stages", "12 columns")
+                if not unit_s and re.fullmatch(r"\d+", num_s) and STRUCTURAL_NOUN_AFTER_RE.match(suffix):
+                    continue
+                # Exempt trivial small bare integers 0..10 and 100 ONLY when dimensionless (no unit!)
                 if not unit_s and re.fullmatch(r"\d+", num_s) and (int(num_s) <= 10 or int(num_s) == 100):
                     continue
 
@@ -649,7 +924,6 @@ def audit_draft(
                 elif unit_s == "%" and pq["raw_fraction"] in known_raw_fracs:
                     is_grounded = True
                 elif unit_s == "%":
-                    # Also match decimal fraction in artifacts (e.g. 91.2% matches 0.912)
                     try:
                         dec_frac = frac_to_clean_str(Fraction(num_s) / Fraction(100))
                         if dec_frac in known_raw_fracs or ("dimensionless", dec_frac) in known_canon:
@@ -674,7 +948,7 @@ def audit_draft(
             f"Found {len(ungrounded_prose_numbers)} ungrounded prose number(s) with no match in source/log facts: {sample_vals}"
         )
 
-    # 4. Train/val/test leakage & separation detector
+    # 5. Train/val/test leakage & separation detector
     leakage_warnings: list[dict[str, Any]] = []
     for lineno, line in enumerate(draft.splitlines(), start=1):
         for kind, pat in LEAKAGE_PATTERNS:
@@ -686,11 +960,11 @@ def audit_draft(
         leakage_warnings.append({"kind": "missing_eval_separation", "line": 0, "context": "Training protocol described without explicit validation/test separation."})
         warnings.append("Training is mentioned without explicit validation/test protocol separation.")
 
-    # 5. Boilerplate limitations warning
+    # 6. Boilerplate limitations warning
     if BOILERPLATE_LIMITATION_RE.search(draft):
         warnings.append("Generic boilerplate limitation phrase detected; replace with concrete failure modes and operating bounds.")
 
-    # 6. Structured author clarification queue from [MISSING: author_confirm] + unresolved conflicts
+    # 7. Structured author clarification queue from [MISSING: author_confirm] + unresolved conflicts
     clarification_questions: list[dict[str, Any]] = []
     q_idx = 1
     seen_fields: set[str] = set()
@@ -728,7 +1002,7 @@ def audit_draft(
             })
             q_idx += 1
 
-    # 7. Optional Harbor output_contract basic check (full recursive check via verify_contract.py)
+    # 8. Optional Harbor output_contract basic check (full recursive check via verify_contract.py)
     if case_doc and result_doc is not None:
         oc = case_doc.get("output_contract")
         reqs = oc.get("required_fields", []) if isinstance(oc, dict) else []
@@ -743,6 +1017,7 @@ def audit_draft(
         "pillar_coverage": pillar_coverage,
         "errors": errors,
         "warnings": warnings,
+        "table_vs_prose_conflicts": table_vs_prose_conflicts,
         "ungrounded_prose_numbers": ungrounded_prose_numbers,
         "unaddressed_conflicts": [c["parameter"] for c in unaddressed_conflicts],
         "leakage_warnings": leakage_warnings,
@@ -751,7 +1026,7 @@ def audit_draft(
 
 
 def run_self_test() -> int:
-    """Adversarial self-test covering SI Fraction equivalence, genuine conflicts, planned vs observed separation, ungrounded prose numbers, leakage red flags, and clarification queue."""
+    """Adversarial self-test covering SI Fraction equivalence, planned/observed drift, table-vs-prose bidirectional reconciliation, benign-number exemptions, ungrounded numbers, leakage red flags, and clarification queue."""
     with tempfile.TemporaryDirectory() as td:
         p = Path(td)
         (p / "logs").mkdir()
@@ -783,25 +1058,41 @@ def run_self_test() -> int:
         lr_stages = {o["origin_stage"] for o in facts["parameters"]["learning_rate"]}
         assert lr_stages == {"planned", "observed"}, lr_stages
 
-        # 3. Clean grounded draft covering all 6 pillars + [MISSING: author_confirm]
+        # 3. Clean grounded draft covering all 6 pillars + SI-equivalent table/prose + benign structural/ref numbers
         good_draft = (
-            "## Problem and Method\nStep 1: Preprocess input sequence -> encode -> stop at 50 epochs.\n"
+            "## Problem and Method\n"
+            "1. As detailed in Section 3.1 and Sections 3.2 and 3.3 (3.2.1), Step 3 stops at 50 epochs [1, 12, 15].\n"
+            "2) Prior protocols from 2019 to 2024 [1-3] organize the pipeline into 6 pillars, 3 splits, 2 stages, and 12 columns (Table 2, Fig. 1).\n"
             "## Dataset and Splits\nTrain/validation/test split; sample_count: [MISSING: author_confirm].\n"
             "## Baselines and Fair Budget\nCompare against matched-budget baseline with identical compute.\n"
             "## Hyperparameters and Seeds\n"
-            "learning_rate=3e-4 observed in run_01.log (planned 1e-4 in config.yaml), batch_size=64, "
-            "weight_decay=0.001, timeout=6 s (logged as 6000 ms), window=12 s vs planned 6 s. "
-            "random_seed: [MISSING: author_confirm].\n"
+            "| Parameter | Planned | Observed | Canonical SI | Scope | Source | Status |\n"
+            "|---|---|---|---|---|---|---|\n"
+            "| `learning_rate` | `1e-4` | `3e-4` | `3/10000` | Training | `config.yaml:3, logs/run_01.log:1` | CONFLICT |\n"
+            "| `timeout` | `6 s` | `6000 ms` | `6 s` | Eval | `config.yaml:1, logs/run_01.log:1` | EQUIVALENT_UNITS |\n"
+            "| `batch_size` | `64` | `64` | `64` | Training | `config.yaml:5, logs/run_01.log:1` | OK |\n"
+            "| `weight_decay` | `0.001` | `1e-3` | `1/1000` | Training | `config.yaml:2, logs/run_01.log:1` | EQUIVALENT_UNITS |\n"
+            "| `window` | `6 s` | `12 s` | `12 s` | Eval | `config.yaml:4, logs/run_01.log:1` | CONFLICT |\n\n"
+            "In prose, learning_rate=3e-4 observed in logs/run_01.log:1 (planned 1e-4 in config.yaml:3), "
+            "batch size of 64, weight_decay=0.001, timeout is 6000 ms (matching 6 s in table via exact SI), "
+            "window is 12 s vs planned 6 s. random_seed: [MISSING: author_confirm].\n"
             "## Metrics and Statistics\nValidation accuracy reached 91.2%; statistical significance test: [MISSING: author_confirm].\n"
             "## Compute and Environment\nHardware GPU model: [MISSING: author_confirm]; failure bound above 50 epochs.\n"
         )
         r_ok = audit_draft(facts, good_draft)
         assert r_ok["passed"], f"Expected pass, got {r_ok}"
-        assert len(r_ok["ungrounded_prose_numbers"]) == 0, f"Unexpected ungrounded numbers: {r_ok['ungrounded_prose_numbers']}"
+        assert len(r_ok["ungrounded_prose_numbers"]) == 0, f"Unexpected ungrounded numbers (benign exemption failed): {r_ok['ungrounded_prose_numbers']}"
+        assert len(r_ok["table_vs_prose_conflicts"]) == 0, f"False alarm table_vs_prose conflict on SI-equivalent values: {r_ok['table_vs_prose_conflicts']}"
         assert len(r_ok["leakage_warnings"]) == 0, r_ok["leakage_warnings"]
         assert len(r_ok["author_clarification_questions"]) >= 4, r_ok["author_clarification_questions"]
 
-        # 4. Adversarial draft with ungrounded numbers (60 s, 99.7%), data leakage, and missing pillars
+        # 4. Table-vs-prose mismatch catch (table says batch_size=64, prose says batch size of 128; table says timeout=6 s, prose says timeout=12 s)
+        mismatch_draft = good_draft.replace("batch size of 64", "batch size of 128").replace("timeout is 6000 ms", "timeout is 12 s")
+        r_tvp = audit_draft(facts, mismatch_draft)
+        tvp_params = {c["parameter"] for c in r_tvp["table_vs_prose_conflicts"]}
+        assert "batch_size" in tvp_params and "timeout" in tvp_params, f"Expected batch_size & timeout conflicts, got {r_tvp['table_vs_prose_conflicts']}"
+
+        # 5. Adversarial draft with ungrounded numbers (60 s, 99.7%), data leakage, and missing pillars
         bad_draft = (
             "## Method\nWe trained with timeout 60 s and achieved 99.7% accuracy.\n"
             "Hyperparameters were tuned on the test set to maximize score.\n"
@@ -813,12 +1104,12 @@ def run_self_test() -> int:
         assert "60 s" in ug_texts and "99.7%" in ug_texts, ug_texts
         assert any(lw["kind"] == "test_set_tuning_leakage" for lw in r_bad["leakage_warnings"]), r_bad["leakage_warnings"]
 
-    print("methods_extractor_auditor.py V3 self-test PASSED")
+    print("methods_extractor_auditor.py V4 self-test PASSED")
     return 0
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="Methods & Experiments fact extractor (planned vs observed + SI Fraction equivalence) & 6-pillar auditor (Writing-09 V3).")
+    ap = argparse.ArgumentParser(description="Methods & Experiments fact extractor (planned vs observed + SI Fraction equivalence), table-vs-prose reconciler & 6-pillar auditor (Writing-09 V4).")
     sub = ap.add_subparsers(dest="cmd")
 
     p_ex = sub.add_parser("extract", help="Extract parameters (planned vs observed), SI equivalences, and conflicts with file:line provenance")

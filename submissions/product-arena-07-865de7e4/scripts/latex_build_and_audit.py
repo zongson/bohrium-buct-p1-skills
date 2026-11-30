@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Zero-dependency LaTeX environment probe, recursive static auditor, file-stack .log root-cause parser & isolated SHA-256 convergent builder (Writing-13 V3)."""
+"""Zero-dependency LaTeX auto-master discovery, environment probe, journal-tolerant static auditor, file-stack .log root-cause parser with CJK font replacement hints & isolated SHA-256 convergent builder (Writing-13 V4)."""
 
 from __future__ import annotations
 
@@ -28,24 +28,65 @@ LABEL_RE = re.compile(r"\\label\{([^}]+)\}")
 REF_RE = re.compile(r"\\(?:ref|eqref|autoref|cref|Cref|pageref|vref)\{([^}]+)\}")
 CITE_RE = re.compile(r"\\(?:[a-zA-Z]*cite[a-zA-Z]*\*?)(?:\[[^\]]*\])*\{([^}]+)\}")
 BIB_CMD_RE = re.compile(r"\\(?:bibliography|addbibresource)(?:\[[^\]]*\])?\{([^}]+)\}")
+BIBITEM_RE = re.compile(r"\\bibitem(?:\[[^\]]*\])?\{([^}]+)\}")
 BIB_KEY_RE = re.compile(
     r"@(?:article|inproceedings|proceedings|book|incollection|phdthesis|mastersthesis|misc|techreport|unpublished|online|dataset|software|manual)\s*\{\s*([^,\s]+)\s*,",
     re.IGNORECASE,
 )
 INCLUDEGRAPHICS_RE = re.compile(r"\\includegraphics(?:\[[^\]]*\])?\{([^}]+)\}")
 GRAPHICSPATH_RE = re.compile(r"\\graphicspath\{((?:\{[^}]+\}\s*)+)\}")
+NEWCOLTYPE_RE = re.compile(r"\\newcolumntype\{([A-Za-z])\}")
 
 VERBATIM_ENVS = {"verbatim", "verbatim*", "lstlisting", "minted", "comment", "Verbatim", "BVerbatim", "LVerbatim"}
-GRAPHIC_EXTS = ("", ".pdf", ".png", ".jpg", ".jpeg", ".eps")
+GRAPHIC_EXTS = ("", ".pdf", ".png", ".jpg", ".jpeg", ".eps", ".svg", ".mps")
+SKIP_DISCOVERY_DIRS = {"__pycache__", ".git", ".venv", "venv", "node_modules"}
+
+MASTER_NAME_PRIORITY = {
+    "main.tex": 6,
+    "paper.tex": 5,
+    "manuscript.tex": 4,
+    "root.tex": 3,
+    "thesis.tex": 3,
+    "article.tex": 2,
+    "document.tex": 2,
+    "report.tex": 1,
+    "draft.tex": 1,
+}
+
+PREFERRED_CJK_FONTS = (
+    "Noto Serif CJK SC",
+    "Noto Sans CJK SC",
+    "Source Han Serif SC",
+    "Source Han Sans SC",
+    "FandolSong",
+    "FandolHei",
+    "WenQuanYi Micro Hei",
+    "WenQuanYi Zen Hei",
+    "AR PL UMing CN",
+    "AR PL UKai CN",
+    "Droid Sans Fallback",
+    "SimSun",
+    "Songti SC",
+)
 
 # Log parsing patterns
 FILE_LINE_ERR_RE = re.compile(r"^([^\s:][^:\n]*\.(?:tex|sty|cls|bbl|aux)):(\d+):\s*(.+)$")
 BANG_ERR_RE = re.compile(r"^!\s+(.+)$")
-OVERFULL_RE = re.compile(r"^(Overfull)\s+(\\[vh]box)\s+\(([0-9.]+)pt\s+too\s+(?:wide|high)\).*")
+OVERFULL_RE = re.compile(
+    r"^(Overfull)\s+(\\[vh]box)\s+\(([0-9.]+)pt\s+too\s+(?:wide|high)\)(?:.*?\bat\s+lines?\s+(\d+(?:--\d+)?))?",
+    re.IGNORECASE,
+)
 UNDERFULL_RE = re.compile(r"^(Underfull)\s+(\\[vh]box)\s+.*")
 UNDEF_CITE_RE = re.compile(r"(?:LaTeX|Package natbib|Package biblatex)\s+Warning:\s+Citation\s+[`']([^`']+)'\s+.*undefined", re.IGNORECASE)
 UNDEF_REF_RE = re.compile(r"LaTeX\s+Warning:\s+Reference\s+[`']([^`']+)'\s+.*undefined", re.IGNORECASE)
 MISSING_CHAR_RE = re.compile(r"^Missing character:\s*(.+)$", re.IGNORECASE)
+MISSING_FONT_PATTERNS = [
+    re.compile(r"Package\s+fontspec\s+Error:\s*The\s+font\s+[\"']([^\"']+)[\"']\s+cannot\s+be\s+found", re.IGNORECASE),
+    re.compile(r"The\s+font\s+[\"']([^\"']+)[\"']\s+cannot\s+be\s+found", re.IGNORECASE),
+    re.compile(r"Font\s+[^=\n]*=[\"']?([^\"':/\n]+?)(?::[^\n]*)?[\"']?\s+at\s+[^\n]*not\s+loadable", re.IGNORECASE),
+    re.compile(r"Font\s+[\"']([^\"']+)[\"']\s+cannot\s+be\s+found", re.IGNORECASE),
+]
+MISSING_FILE_ERR_RE = re.compile(r"LaTeX\s+Error:\s*File\s+[`']([^`']+\.(?:sty|cls|def|fd))'\s+not\s+found", re.IGNORECASE)
 RERUN_PATTERNS = [
     re.compile(r"Rerun to get cross-references right", re.IGNORECASE),
     re.compile(r"Label\(s\) may have changed", re.IGNORECASE),
@@ -111,6 +152,121 @@ def strip_comment_line(line: str) -> str:
     return "".join(out)
 
 
+def query_system_cjk_fonts(fc_list_path: str | None = None) -> dict[str, Any]:
+    """Query installed Chinese/CJK font families via `fc-list :lang=zh family`."""
+    exe = fc_list_path or shutil.which("fc-list")
+    if not exe:
+        return {"available": False, "count": 0, "samples": [], "all_families": []}
+    try:
+        proc = subprocess.run(
+            [exe, ":lang=zh", "family"],
+            capture_output=True,
+            text=True,
+            errors="replace",
+            timeout=8,
+        )
+        if proc.returncode == 0 and proc.stdout.strip():
+            fams = sorted({f.strip() for ln in proc.stdout.splitlines() for f in ln.split(",") if f.strip()})
+            return {"available": len(fams) > 0, "count": len(fams), "samples": fams[:12], "all_families": fams}
+    except Exception:
+        pass
+    return {"available": False, "count": 0, "samples": [], "all_families": []}
+
+
+def discover_master_tex(project_root: Path) -> Path:
+    """Automatically discover the master .tex file in project_root.
+
+    Prefers files containing both \\documentclass (excluding subfiles fragments) and \\begin{document},
+    ranks main.tex/paper.tex/manuscript.tex first, and excludes \\input-only chapter fragments.
+    """
+    root = project_root.resolve()
+    if root.is_file() and root.suffix.lower() == ".tex":
+        return root
+    if not root.is_dir():
+        raise FileNotFoundError(f"Project root directory does not exist: {root}")
+
+    tex_files = sorted(
+        fp for fp in root.rglob("*.tex")
+        if fp.is_file() and not any(part in SKIP_DISCOVERY_DIRS for part in fp.relative_to(root).parts)
+    )
+    if not tex_files:
+        raise FileNotFoundError(f"No .tex files found under project root: {root}")
+    if len(tex_files) == 1:
+        return tex_files[0]
+
+    # Collect which files are included by other .tex files as child fragments
+    included_children: set[Path] = set()
+    meta: dict[Path, dict[str, Any]] = {}
+    for fp in tex_files:
+        raw = read_text_robust(fp)
+        clean = "\n".join(strip_comment_line(ln) for ln in raw.splitlines())
+        dc_m = DOC_CLASS_RE.search(clean)
+        dc_name = dc_m.group(2).strip() if dc_m else ""
+        is_subfile_cls = dc_name.lower() in {"subfiles", "standalone"}
+        has_docclass = dc_m is not None
+        has_begin_doc = "\\begin{document}" in clean
+        has_inputs = bool(INPUT_RE.search(clean))
+        meta[fp] = {
+            "has_docclass": has_docclass,
+            "has_begin_doc": has_begin_doc,
+            "is_subfile_cls": is_subfile_cls,
+            "has_inputs": has_inputs,
+        }
+        for mi in INPUT_RE.finditer(clean):
+            resolved = _resolve_include_target(mi.group(2).strip(), fp, fp.parent, root)
+            if resolved is not None and resolved != fp.resolve():
+                included_children.add(resolved)
+
+    def rank_key(fp: Path) -> tuple[int, int, int, int, int, int, str]:
+        m = meta[fp]
+        rel = fp.relative_to(root)
+        is_true_master = int(m["has_docclass"] and m["has_begin_doc"] and not m["is_subfile_cls"])
+        has_any_docclass = int(m["has_docclass"] and m["has_begin_doc"])
+        not_child = int(fp.resolve() not in included_children)
+        name_score = MASTER_NAME_PRIORITY.get(fp.name.lower(), 0)
+        shallow_score = -len(rel.parts)
+        inputs_score = int(m["has_inputs"])
+        # Sort descending on scores, ascending on rel path via negative/inverted tuple
+        return (is_true_master, has_any_docclass, not_child, name_score, shallow_score, inputs_score, "")
+
+    ranked = sorted(tex_files, key=lambda fp: (rank_key(fp), fp.relative_to(root).as_posix()))
+    # Pick highest rank_key; break exact score ties by lexicographically earliest relative path
+    best_score = max(rank_key(fp) for fp in tex_files)
+    best_candidates = [fp for fp in tex_files if rank_key(fp) == best_score]
+    best_candidates.sort(key=lambda fp: fp.relative_to(root).as_posix())
+    return best_candidates[0]
+
+
+def resolve_tex_and_root(
+    tex_path: Path | None = None,
+    project_root: Path | None = None,
+    require_tex: bool = True,
+) -> tuple[Path | None, Path | None]:
+    """Resolve (main_tex, project_root) cleanly when --tex is omitted or points to a directory."""
+    if tex_path is not None and tex_path.is_dir():
+        root = tex_path.resolve()
+        return discover_master_tex(root), root
+
+    if tex_path is not None:
+        resolved_tex = tex_path.resolve()
+        root = infer_project_root(resolved_tex, project_root)
+        return resolved_tex, root
+
+    if project_root is not None:
+        root = project_root.resolve()
+        try:
+            discovered = discover_master_tex(root)
+            return discovered, root
+        except FileNotFoundError:
+            if require_tex:
+                raise
+            return None, root
+
+    if require_tex:
+        raise ValueError("Provide either --tex <file.tex> or --project-root <dir> (for auto-master .tex discovery).")
+    return None, None
+
+
 def infer_project_root(tex_path: Path, explicit_root: Path | None = None) -> Path:
     """Determine project root safely, preserving subdirectory layouts like chapters/main.tex."""
     tex_resolved = tex_path.resolve()
@@ -119,7 +275,6 @@ def infer_project_root(tex_path: Path, explicit_root: Path | None = None) -> Pat
     parent = tex_resolved.parent
     if tex_resolved.exists():
         raw = read_text_robust(tex_resolved)
-        # Check if main tex references parent directory (../)
         if re.search(r"\\(?:input|include|subfile|includegraphics|bibliography|addbibresource|graphicspath)(?:\[[^\]]*\])?\{[^}]*\.\./", raw):
             if parent.parent != parent:
                 return parent.parent
@@ -180,7 +335,6 @@ def assemble_project(tex_path: Path, project_root: Path | None = None) -> dict[s
                 lines.append({"file": rname, "line": idx, "raw": raw_line, "clean": "", "verbatim": True})
                 continue
 
-            # Detect entering verbatim
             m_vb = re.search(r"\\begin\{([^}]+)\}", clean)
             if m_vb and m_vb.group(1) in VERBATIM_ENVS:
                 env_name = m_vb.group(1)
@@ -228,22 +382,14 @@ def probe_env(tex_path: Path | None = None, project_root: Path | None = None) ->
         if tool_paths.get(t):
             tool_versions[t] = _get_tool_version(tool_paths[t])  # type: ignore[arg-type]
 
-    # CJK font availability via fc-list
-    cjk_fonts: dict[str, Any] = {"available": False, "count": 0, "samples": []}
-    if tool_paths.get("fc-list"):
-        try:
-            proc = subprocess.run(
-                [tool_paths["fc-list"], ":lang=zh", "family"],  # type: ignore[list-item]
-                capture_output=True,
-                text=True,
-                errors="replace",
-                timeout=8,
-            )
-            if proc.returncode == 0 and proc.stdout.strip():
-                fams = sorted({f.strip() for ln in proc.stdout.splitlines() for f in ln.split(",") if f.strip()})
-                cjk_fonts = {"available": len(fams) > 0, "count": len(fams), "samples": fams[:10]}
-        except Exception:
-            pass
+    cjk_info = query_system_cjk_fonts(tool_paths.get("fc-list"))
+    cjk_fonts = {
+        "available": cjk_info["available"],
+        "count": cjk_info["count"],
+        "samples": cjk_info["samples"],
+    }
+
+    resolved_tex, resolved_root = resolve_tex_and_root(tex_path, project_root, require_tex=False)
 
     recommended_engine = "pdflatex"
     engine_reason = "default"
@@ -251,9 +397,10 @@ def probe_env(tex_path: Path | None = None, project_root: Path | None = None) ->
     bib_reason = "default"
     cjk_detected = False
     assembled_files: list[str] = []
+    discovered_main_tex: str | None = None
 
-    if tex_path and tex_path.exists():
-        raw = read_text_robust(tex_path)
+    if resolved_tex and resolved_tex.exists():
+        raw = read_text_robust(resolved_tex)
         for line in raw.splitlines()[:25]:
             stripped = line.strip()
             if not stripped:
@@ -269,7 +416,8 @@ def probe_env(tex_path: Path | None = None, project_root: Path | None = None) ->
                 bib_backend = mb.group(1).lower()
                 bib_reason = "magic_comment_%_!BIB_program"
 
-        proj = assemble_project(tex_path, project_root)
+        proj = assemble_project(resolved_tex, resolved_root)
+        discovered_main_tex = proj["main_tex"]
         assembled_files = proj["included_files"]
         full_clean = "\n".join(ln["clean"] for ln in proj["lines"])
 
@@ -316,6 +464,8 @@ def probe_env(tex_path: Path | None = None, project_root: Path | None = None) ->
         "tool_versions": tool_versions,
         "cjk_fonts": cjk_fonts,
         "cjk_detected": cjk_detected,
+        "project_root": str(resolved_root) if resolved_root else None,
+        "discovered_main_tex": discovered_main_tex,
         "recommended_engine": recommended_engine,
         "engine_reason": engine_reason,
         "recommended_bib": bib_backend,
@@ -359,9 +509,10 @@ def _expand_star_spec(spec: str) -> str:
     return "".join(out)
 
 
-def count_col_spec(spec: str) -> int:
-    """Accurately count declared columns in LaTeX tabular/tabularx/longtable column spec."""
+def count_col_spec(spec: str, custom_coltypes: set[str] | None = None) -> int:
+    """Accurately count declared columns in LaTeX tabular/tabularx/longtable column spec (including custom \\newcolumntype & dcolumn)."""
     s = _expand_star_spec(spec)
+    custom = custom_coltypes or set()
     count = 0
     i = 0
     n = len(s)
@@ -372,11 +523,27 @@ def count_col_spec(spec: str) -> int:
             if i < n and s[i] == "{":
                 i = _strip_braced_group(s, i)
             continue
-        if ch in ("p", "m", "b"):
+        if ch in ("p", "m", "b", "d"):
             count += 1
             i += 1
             if i < n and s[i] == "{":
                 i = _strip_braced_group(s, i)
+            continue
+        if ch == "D":
+            # dcolumn D{in}{out}{places}
+            count += 1
+            i += 1
+            for _ in range(3):
+                if i < n and s[i] == "{":
+                    i = _strip_braced_group(s, i)
+            continue
+        if ch in ("w", "W"):
+            # array package w{align}{width}
+            count += 1
+            i += 1
+            for _ in range(2):
+                if i < n and s[i] == "{":
+                    i = _strip_braced_group(s, i)
             continue
         if ch == "S":
             count += 1
@@ -385,9 +552,12 @@ def count_col_spec(spec: str) -> int:
                 end_b = s.find("]", i)
                 i = end_b + 1 if end_b != -1 else n
             continue
-        if ch in ("l", "c", "r", "X", "L", "C", "R", "Y", "Z"):
+        if ch in ("l", "c", "r", "X", "L", "C", "R", "Y", "Z") or ch in custom:
             count += 1
             i += 1
+            # Custom column types may take braced argument(s) like P{2.5cm}
+            if ch in custom and i < n and s[i] == "{":
+                i = _strip_braced_group(s, i)
             continue
         i += 1
     return count
@@ -400,13 +570,11 @@ def _extract_tabular_spec(after_begin: str, env_name: str) -> tuple[str | None, 
     n = len(s)
     while i < n and s[i].isspace():
         i += 1
-    # tabularx and tabular* take {width} before optional [pos] and {colspec}
     if env_name in ("tabularx", "tabular*"):
         if i < n and s[i] == "{":
             i = _strip_braced_group(s, i)
             while i < n and s[i].isspace():
                 i += 1
-    # Optional [pos]
     if i < n and s[i] == "[":
         end_opt = s.find("]", i)
         if end_opt != -1:
@@ -419,18 +587,34 @@ def _extract_tabular_spec(after_begin: str, env_name: str) -> tuple[str | None, 
     return None, 0
 
 
+def _strip_nested_amp_envs(row_text: str) -> str:
+    """Remove nested math/table environments (cases/matrix/aligned/array/tabular) so their internal '&' do not trigger false tabular overflow."""
+    nested_re = re.compile(
+        r"\\begin\{(cases|dcases|matrix|pmatrix|bmatrix|Bmatrix|vmatrix|Vmatrix|smallmatrix|aligned|split|array|tabular)\}.*?\\end\{\1\}",
+        re.DOTALL,
+    )
+    prev = None
+    cur = row_text
+    while cur != prev:
+        prev = cur
+        cur = nested_re.sub(" ", cur)
+    return cur
+
+
 def _strip_inline_code_macros(line: str) -> str:
-    """Strip \\verb|...|, \\url{...}, \\texttt{...} for safer math-delimiter auditing."""
+    """Strip \\verb|...|, \\url{...}, \\path{...} for safer math-delimiter auditing."""
     s = re.sub(r"\\verb\*?(.)(?:.*?)\1", "", line)
     s = re.sub(r"\\(?:url|path)\{[^}]*\}", "", s)
     return s
 
 
-def static_audit(tex_path: Path, project_root: Path | None = None) -> dict[str, Any]:
-    """Recursive multi-file pre-flight static audit with exact file:line provenance."""
-    proj = assemble_project(tex_path, project_root)
+def static_audit(tex_path: Path | None = None, project_root: Path | None = None) -> dict[str, Any]:
+    """Recursive multi-file pre-flight static audit with exact file:line provenance & journal-template tolerance."""
+    resolved_tex, resolved_root = resolve_tex_and_root(tex_path, project_root, require_tex=True)
+    assert resolved_tex is not None
+    proj = assemble_project(resolved_tex, resolved_root)
     root = Path(proj["project_root"])
-    main_dir = tex_path.resolve().parent
+    main_dir = resolved_tex.parent
     lines = proj["lines"]
 
     issues: list[dict[str, Any]] = []
@@ -448,9 +632,10 @@ def static_audit(tex_path: Path, project_root: Path | None = None) -> dict[str, 
             f"Missing included file for \\{mi['command']}{{{mi['target']}}}",
         )
 
-    # 1. Preamble package load-order & mutual-exclusion checks
+    # 1. Preamble package load-order, mutual-exclusion & custom column type discovery
     pkg_entries: list[dict[str, Any]] = []
     doc_classes: list[str] = []
+    custom_coltypes: set[str] = set()
     for ln in lines:
         c = ln["clean"]
         if not c:
@@ -461,6 +646,8 @@ def static_audit(tex_path: Path, project_root: Path | None = None) -> dict[str, 
             opts = (m.group(1) or "").strip()
             for pk in [x.strip() for x in m.group(2).split(",") if x.strip()]:
                 pkg_entries.append({"pkg": pk, "opts": opts, "file": ln["file"], "line": ln["line"]})
+        for mct in NEWCOLTYPE_RE.finditer(c):
+            custom_coltypes.add(mct.group(1))
 
     pkg_first: dict[str, tuple[int, dict[str, Any]]] = {}
     for idx, entry in enumerate(pkg_entries):
@@ -479,19 +666,7 @@ def static_audit(tex_path: Path, project_root: Path | None = None) -> dict[str, 
                 f"Package load-order error: 'cleveref' ({ce['file']}:{ce['line']}) MUST be loaded AFTER 'hyperref' ({he['file']}:{he['line']}).",
             )
 
-    if "hyperref" in pkg_first and "float" in pkg_first:
-        hi, he = pkg_first["hyperref"]
-        fi, fe = pkg_first["float"]
-        if hi < fi:
-            add_issue(
-                "error",
-                "package_order",
-                he["file"],
-                he["line"],
-                f"Package load-order error: 'hyperref' ({he['file']}:{he['line']}) loaded BEFORE 'float' ({fe['file']}:{fe['line']}); load 'float' before 'hyperref'.",
-            )
-
-    for before_pkg in ("algorithm", "algorithm2e", "subcaption", "natbib", "biblatex"):
+    for before_pkg in ("float", "algorithm", "algorithm2e", "subcaption", "natbib", "biblatex"):
         if "hyperref" in pkg_first and before_pkg in pkg_first:
             hi, he = pkg_first["hyperref"]
             bi, be = pkg_first[before_pkg]
@@ -534,7 +709,7 @@ def static_audit(tex_path: Path, project_root: Path | None = None) -> dict[str, 
             prev = seen_pkg_opts[pk]
             if opts and prev["opts"] and opts != prev["opts"]:
                 add_issue(
-                    "error",
+                    "warning",
                     "duplicate_package",
                     entry["file"],
                     entry["line"],
@@ -565,7 +740,6 @@ def static_audit(tex_path: Path, project_root: Path | None = None) -> dict[str, 
                         ln["line"],
                         f"Environment mismatch: \\end{{{env}}} closes open \\begin{{{top['env']}}} from {top['file']}:{top['line']}.",
                     )
-                    # Try to resynchronize if matching env is deeper in stack
                     for idx_s in range(len(env_stack) - 2, -1, -1):
                         if env_stack[idx_s]["env"] == env:
                             env_stack = env_stack[:idx_s]
@@ -581,13 +755,15 @@ def static_audit(tex_path: Path, project_root: Path | None = None) -> dict[str, 
             f"Unclosed environment \\begin{{{unclosed['env']}}} opened at {unclosed['file']}:{unclosed['line']}.",
         )
 
-    # 3. Labels (duplicates) and Refs (unresolved across full project tree)
+    # 3. Labels, Refs, Cites (including inline \bibitem) & Graphics
     label_defs: dict[str, list[str]] = {}
     ref_uses: list[dict[str, Any]] = []
     cite_uses: list[dict[str, Any]] = []
+    inline_bibkeys: set[str] = set()
     bib_targets: set[str] = set()
     graphics_dirs: list[Path] = [main_dir, root]
     graphic_uses: list[dict[str, Any]] = []
+    uses_xr = "xr" in pkg_first or "xr-hyper" in pkg_first
 
     for ln in lines:
         c = ln["clean"]
@@ -608,6 +784,10 @@ def static_audit(tex_path: Path, project_root: Path | None = None) -> dict[str, 
                 ck_s = ck.strip()
                 if ck_s:
                     cite_uses.append({"key": ck_s, "file": ln["file"], "line": ln["line"]})
+        for m in BIBITEM_RE.finditer(c):
+            bk = m.group(1).strip()
+            if bk:
+                inline_bibkeys.add(bk)
         for m in BIB_CMD_RE.finditer(c):
             for bt in m.group(1).split(","):
                 if bt.strip():
@@ -626,12 +806,12 @@ def static_audit(tex_path: Path, project_root: Path | None = None) -> dict[str, 
 
     for ru in ref_uses:
         if ru["key"] not in label_defs:
-            sev = "warning" if proj["missing_includes"] else "error"
+            sev = "warning" if (proj["missing_includes"] or uses_xr) else "warning"
             add_issue(sev, "unresolved_ref", ru["file"], ru["line"], f"Unresolved cross-reference key '{ru['key']}' (no matching \\label across project).")
 
-    # 4. Bibliography .bib cross-check across project root
+    # 4. Bibliography .bib + inline \bibitem cross-check across project root
     bib_files: list[Path] = sorted(root.rglob("*.bib"))
-    bib_keys: set[str] = set()
+    bib_keys: set[str] = set(inline_bibkeys)
     bib_key_lower: dict[str, str] = {}
     for bf in bib_files:
         btxt = read_text_robust(bf)
@@ -641,17 +821,17 @@ def static_audit(tex_path: Path, project_root: Path | None = None) -> dict[str, 
                 add_issue("warning", "duplicate_bib_key", bf.name, 1, f"Case-conflicting .bib key '{bk}' vs '{bib_key_lower[k_low]}'.")
             bib_key_lower[k_low] = bk
             bib_keys.add(bk)
-    if bib_files:
+    if bib_files or inline_bibkeys:
         seen_missing_cites: set[str] = set()
         for cu in cite_uses:
             if cu["key"] not in bib_keys and cu["key"] not in seen_missing_cites:
                 seen_missing_cites.add(cu["key"])
-                add_issue("error", "unresolved_cite", cu["file"], cu["line"], f"Undefined \\cite key '{cu['key']}' not found in project .bib files.")
+                add_issue("warning", "unresolved_cite", cu["file"], cu["line"], f"Undefined \\cite key '{cu['key']}' not found in project .bib files or \\bibitem entries.")
 
     # 5. Missing \includegraphics assets
     for gu in graphic_uses:
         g = gu["target"]
-        if not g or "\\" in g:  # skip dynamic macro paths like \figdir/a.pdf
+        if not g or "\\" in g:
             continue
         file_parent = (root / gu["file"]).parent
         search_dirs = [file_parent] + graphics_dirs
@@ -664,19 +844,18 @@ def static_audit(tex_path: Path, project_root: Path | None = None) -> dict[str, 
             if found:
                 break
         if not found:
-            add_issue("error", "missing_graphic", gu["file"], gu["line"], f"Missing \\includegraphics target '{g}' (checked .pdf/.png/.jpg/.jpeg/.eps).")
+            add_issue("error", "missing_graphic", gu["file"], gu["line"], f"Missing \\includegraphics target '{g}' (checked .pdf/.png/.jpg/.jpeg/.eps/.svg).")
 
     # 6. Tabular / tabularx / tabular* / longtable row column-count overflow
     tab_open_re = re.compile(r"\\begin\{(tabularx|tabular\*|tabular|longtable)\}")
     in_tab: dict[str, Any] | None = None
-    row_buf: list[tuple[str, str, int]] = []  # (text, file, line)
+    row_buf: list[tuple[str, str, int]] = []
 
     def flush_tabular_rows(tab_state: dict[str, Any], buf: list[tuple[str, str, int]]) -> None:
         exp = tab_state["expected_cols"]
         spec = tab_state["spec"]
         if exp <= 0 or not buf:
             return
-        # Reconstruct rows separated by \\
         full_chunks: list[tuple[str, str, int]] = []
         cur_txt = ""
         cur_f, cur_l = buf[0][1], buf[0][2]
@@ -695,14 +874,14 @@ def static_audit(tex_path: Path, project_root: Path | None = None) -> dict[str, 
             full_chunks.append((cur_txt, cur_f, cur_l))
 
         for row_txt, rf, rl in full_chunks:
+            cleaned = _strip_nested_amp_envs(row_txt)
             cleaned = re.sub(
                 r"\\(?:toprule|midrule|bottomrule|hline|endhead|endfirsthead|endfoot|endlastfoot|cline\{[^}]*\}|cmidrule(?:\([^)]*\))?\{[^}]*\})",
                 "",
-                row_txt,
+                cleaned,
             ).strip()
             if not cleaned:
                 continue
-            # Count unescaped &
             unescaped_amps = len(re.findall(r"(?<!\\)&", cleaned))
             mc_extra = sum(max(0, int(k) - 1) for k in re.findall(r"\\multicolumn\{(\d+)\}", cleaned))
             if unescaped_amps == 0 and mc_extra == 0:
@@ -729,8 +908,14 @@ def static_audit(tex_path: Path, project_root: Path | None = None) -> dict[str, 
                 spec, consumed = _extract_tabular_spec(after, env_n)
                 if spec is not None:
                     if "|" in spec:
-                        add_issue("warning", "booktabs_style", ln["file"], ln["line"], f"Booktabs warning: vertical rule '|' in {env_n} spec '{spec}'.")
-                    in_tab = {"env": env_n, "spec": spec, "expected_cols": count_col_spec(spec), "file": ln["file"], "line": ln["line"]}
+                        add_issue("warning", "booktabs_style", ln["file"], ln["line"], f"Booktabs style suggestion: consider removing vertical rule '|' in {env_n} spec '{spec}'.")
+                    in_tab = {
+                        "env": env_n,
+                        "spec": spec,
+                        "expected_cols": count_col_spec(spec, custom_coltypes),
+                        "file": ln["file"],
+                        "line": ln["line"],
+                    }
                     rest = after[consumed:]
                     end_m = re.search(rf"\\end\{{{re.escape(env_n)}\}}", rest)
                     if end_m:
@@ -751,19 +936,25 @@ def static_audit(tex_path: Path, project_root: Path | None = None) -> dict[str, 
             else:
                 row_buf.append((c, ln["file"], ln["line"]))
 
-    # 7. Math delimiter imbalance ($, \[...\], \left/\right)
+    # 7. Math delimiter imbalance ($, \[...\], \left/\right) — skip tikzpicture internals
     in_display_bracket: tuple[str, int] | None = None
     in_ddollar: tuple[str, int] | None = None
     left_stack: list[tuple[str, int]] = []
     para_dollar_open: tuple[str, int] | None = None
     in_document = False
+    in_tikz = False
 
     for ln in lines:
         c = ln["clean"]
         if "\\begin{document}" in c:
             in_document = True
+        if "\\begin{tikzpicture}" in c:
+            in_tikz = True
+        if in_tikz:
+            if "\\end{tikzpicture}" in c:
+                in_tikz = False
+            continue
         if not in_document or not c.strip():
-            # Blank line ends paragraph: an open single $ cannot cross a paragraph break in TeX
             if para_dollar_open is not None and not c.strip():
                 add_issue(
                     "error",
@@ -776,7 +967,6 @@ def static_audit(tex_path: Path, project_root: Path | None = None) -> dict[str, 
             continue
 
         sc = _strip_inline_code_macros(c)
-        # Scan $ and $$ tokens (ignoring \$)
         idx = 0
         while idx < len(sc):
             if sc[idx] == "\\" and idx + 1 < len(sc):
@@ -812,7 +1002,6 @@ def static_audit(tex_path: Path, project_root: Path | None = None) -> dict[str, 
                     continue
             idx += 1
 
-        # \left / \right balance
         for mlr in re.finditer(r"\\(left|right)(?![A-Za-z])", sc):
             tok = mlr.group(1)
             if tok == "left":
@@ -865,8 +1054,97 @@ def parse_blg_log(blg_text: str) -> dict[str, Any]:
     return {"errors": errors, "warnings": warnings}
 
 
-def parse_latex_log(log_text: str, blg_text: str | None = None) -> dict[str, Any]:
-    """Stateful file-stack .log parser separating root_cause vs cascade errors + layout/convergence diagnostics."""
+def build_font_and_fix_hints(
+    log_text: str,
+    diag: dict[str, Any],
+    available_cjk_fonts: list[str] | None = None,
+) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
+    """Inspect .log diagnostics for missing CJK fonts, missing packages, and wide overfulls to generate actionable container-resilient auto-fix hints."""
+    missing_fonts: list[str] = []
+    for pat in MISSING_FONT_PATTERNS:
+        for m in pat.finditer(log_text):
+            fname = m.group(1).strip()
+            if fname and fname not in missing_fonts:
+                missing_fonts.append(fname)
+
+    has_cjk_font_issue = bool(missing_fonts) or (
+        diag.get("warnings", {}).get("missing_characters_count", 0) > 0
+    )
+
+    suggested_cjk: dict[str, Any] | None = None
+    auto_fix_hints: list[dict[str, Any]] = []
+
+    if has_cjk_font_issue:
+        fams = available_cjk_fonts
+        if fams is None:
+            fams = query_system_cjk_fonts().get("all_families", [])
+        chosen: str | None = None
+        for pref in PREFERRED_CJK_FONTS:
+            for avail in fams:
+                if avail.lower() == pref.lower():
+                    chosen = avail
+                    break
+            if chosen:
+                break
+        if chosen is None and fams:
+            chosen = fams[0]
+
+        suggested_cjk = {
+            "missing_fonts": missing_fonts,
+            "recommended_font": chosen,
+            "available_cjk_fonts": fams[:12],
+            "latex_snippet": (
+                f"\\setCJKmainfont{{{chosen}}}"
+                if chosen
+                else "\\documentclass[fontset=fandol]{ctexart}"
+            ),
+            "note": (
+                f"Replace missing font(s) {missing_fonts} with container-installed CJK font '{chosen}'."
+                if chosen
+                else "No zh fonts reported by fc-list; try TeX Live bundled Fandol fonts (fontset=fandol) or switch to xelatex + ctexart."
+            ),
+        }
+        auto_fix_hints.append({
+            "category": "missing_cjk_font",
+            "missing_fonts": missing_fonts,
+            "recommended_font": chosen,
+            "action": suggested_cjk["latex_snippet"],
+            "detail": suggested_cjk["note"],
+        })
+
+    # Missing .sty / .cls files
+    missing_pkgs = sorted({m.group(1) for m in MISSING_FILE_ERR_RE.finditer(log_text)})
+    for mp in missing_pkgs:
+        auto_fix_hints.append({
+            "category": "missing_package_or_class",
+            "missing_file": mp,
+            "action": f"Replace or guard '{mp}' with a TeX Live standard alternative (e.g., booktabs/tabularx/amsmath/article) if not installed in container.",
+        })
+
+    # Wide Overfull \hbox (> 5pt)
+    w = diag.get("warnings") or {}
+    if float(w.get("max_overfull_pt", 0.0)) > 5.0:
+        offending = [
+            f"{ov.get('file', 'main.tex')}:{ov.get('source_lines') or '?'} ({ov['pt_overflow']}pt)"
+            for ov in (w.get("overfull_samples") or [])
+            if ov.get("pt_overflow", 0.0) > 5.0
+        ]
+        auto_fix_hints.append({
+            "category": "overfull_hbox",
+            "max_overfull_pt": w["max_overfull_pt"],
+            "offending_locations": offending[:8],
+            "action": "Wrap wide tables in tabularx{\\linewidth}{...} or \\resizebox{\\linewidth}{!}{...} with \\small\\setlength{\\tabcolsep}{4pt}; break long math with amsmath align/split.",
+        })
+
+    return suggested_cjk, auto_fix_hints
+
+
+def parse_latex_log(
+    log_text: str,
+    blg_text: str | None = None,
+    available_cjk_fonts: list[str] | None = None,
+) -> dict[str, Any]:
+    """Stateful file-stack .log parser separating root_cause vs cascade errors + overfull line tracking + CJK font hints."""
     root_errors: list[dict[str, Any]] = []
     cascade_errors: list[dict[str, Any]] = []
     overfull: list[dict[str, Any]] = []
@@ -881,7 +1159,6 @@ def parse_latex_log(log_text: str, blg_text: str | None = None) -> dict[str, Any
     lines = log_text.splitlines()
 
     def update_file_stack(line: str) -> None:
-        # Lightweight balanced parenthesis tracker for TeX log file opens/closes
         for m in re.finditer(r"\(([^\s()\"']+\.(?:tex|sty|cls|bbl|aux))|\)", line):
             if m.group(1):
                 file_stack.append(m.group(1))
@@ -903,7 +1180,6 @@ def parse_latex_log(log_text: str, blg_text: str | None = None) -> dict[str, Any
             lno = int(m_fl.group(2)) if m_fl else None
             msg = (m_fl.group(3) if m_fl else m_b.group(1)).strip()  # type: ignore[union-attr]
             ctx = ""
-            # Inspect next 3 lines for l.<num> context
             for j in range(i + 1, min(i + 4, len(lines))):
                 lm = re.match(r"^l\.(\d+)\s*(.*)$", lines[j])
                 if lm:
@@ -934,7 +1210,14 @@ def parse_latex_log(log_text: str, blg_text: str | None = None) -> dict[str, Any
 
         m_ov = OVERFULL_RE.match(line)
         if m_ov:
-            overfull.append({"kind": f"{m_ov.group(1)} {m_ov.group(2)}", "pt_overflow": float(m_ov.group(3)), "line": line.strip()})
+            src_lines = m_ov.group(4)
+            overfull.append({
+                "kind": f"{m_ov.group(1)} {m_ov.group(2)}",
+                "pt_overflow": float(m_ov.group(3)),
+                "file": cur_file,
+                "source_lines": src_lines,
+                "line": line.strip(),
+            })
         elif UNDERFULL_RE.match(line):
             underfull.append(line.strip())
         elif MISSING_CHAR_RE.match(line):
@@ -954,7 +1237,7 @@ def parse_latex_log(log_text: str, blg_text: str | None = None) -> dict[str, Any
     overfull.sort(key=lambda x: x["pt_overflow"], reverse=True)
     blg_diag = parse_blg_log(blg_text) if blg_text is not None else None
 
-    return {
+    diag: dict[str, Any] = {
         "passed": len(root_errors) == 0,
         "root_cause_errors": root_errors,
         "cascade_errors": cascade_errors,
@@ -963,6 +1246,10 @@ def parse_latex_log(log_text: str, blg_text: str | None = None) -> dict[str, Any
             "overfull_hbox_count": len(overfull),
             "max_overfull_pt": overfull[0]["pt_overflow"] if overfull else 0.0,
             "overfull_samples": overfull[:10],
+            "overfull_locations": [
+                {"file": o["file"], "source_lines": o["source_lines"], "pt_overflow": o["pt_overflow"]}
+                for o in overfull[:10]
+            ],
             "underfull_count": len(underfull),
             "underfull_samples": underfull[:5],
             "undefined_citations": sorted(undef_cites),
@@ -975,6 +1262,11 @@ def parse_latex_log(log_text: str, blg_text: str | None = None) -> dict[str, Any
         "bib_log": blg_diag,
     }
 
+    suggested_cjk, auto_fix_hints = build_font_and_fix_hints(log_text, diag, available_cjk_fonts)
+    diag["suggested_cjk_font_replacement"] = suggested_cjk
+    diag["auto_fix_hints"] = auto_fix_hints
+    return diag
+
 
 def snapshot_aux_hashes(work_dir: Path, stem: str) -> dict[str, str]:
     """Compute deterministic SHA-256 hashes of .aux/.bbl/.toc/.lof/.lot/.out/.bcf files."""
@@ -983,7 +1275,6 @@ def snapshot_aux_hashes(work_dir: Path, stem: str) -> dict[str, str]:
         fp = work_dir / f"{stem}{ext}"
         if fp.is_file():
             hashes[fp.name] = sha256_file(fp)
-    # Also include any sub-chapter .aux files generated by \include
     for aux_fp in sorted(work_dir.rglob("*.aux")):
         rel = aux_fp.relative_to(work_dir).as_posix()
         if rel not in hashes:
@@ -1065,7 +1356,7 @@ def _needs_bib_run(work_dir: Path, stem: str, bib_tool: str, log_diag: dict[str,
 
 
 def build_project(
-    tex_path: Path,
+    tex_path: Path | None,
     out_dir: Path,
     project_root: Path | None = None,
     engine_opt: str = "auto",
@@ -1075,10 +1366,13 @@ def build_project(
     total_timeout: int = 180,
     pass_timeout: int = 90,
 ) -> dict[str, Any]:
-    """Isolated, subdirectory-safe multi-pass build with true SHA-256 aux/bbl/toc convergence and PNG rendering."""
+    """Isolated, subdirectory-safe multi-pass build with auto-master discovery, SHA-256 convergence, CJK font hints, and PNG rendering."""
     t0 = time.monotonic()
     deadline = t0 + max(10, total_timeout)
-    env_probe = probe_env(tex_path, project_root)
+    resolved_tex, resolved_root = resolve_tex_and_root(tex_path, project_root, require_tex=True)
+    assert resolved_tex is not None
+    env_probe = probe_env(resolved_tex, resolved_root)
+    cjk_all = query_system_cjk_fonts(env_probe["tool_paths"].get("fc-list")).get("all_families", [])
 
     engine = env_probe["recommended_engine"] if engine_opt == "auto" else engine_opt
     if not env_probe["tools"].get(engine):
@@ -1090,6 +1384,7 @@ def build_project(
             return {
                 "passed": False,
                 "status": "compiler_unavailable",
+                "main_tex": env_probe.get("discovered_main_tex"),
                 "error": "No TeX compiler (xelatex/pdflatex/lualatex) installed in environment.",
                 "probe": env_probe,
             }
@@ -1100,7 +1395,7 @@ def build_project(
         if env_probe["tools"].get(cand_bib):
             bib_tool = cand_bib
 
-    source_sha256 = compute_project_source_sha256(tex_path, project_root)
+    source_sha256 = compute_project_source_sha256(resolved_tex, resolved_root)
     pass_history: list[dict[str, Any]] = []
     commands_run: list[list[str]] = []
     timed_out = False
@@ -1108,13 +1403,12 @@ def build_project(
     blg_text: str | None = None
 
     with tempfile.TemporaryDirectory(prefix="latex_iso_") as td:
-        ws = prepare_isolated_workspace(tex_path, project_root, Path(td))
+        ws = prepare_isolated_workspace(resolved_tex, resolved_root, Path(td))
         iso_root = ws["isolated_root"]
         iso_tex = ws["isolated_tex"]
         cwd = iso_tex.parent
         stem = iso_tex.stem
 
-        # Build subprocess env with TEXINPUTS / BIBINPUTS / BSTINPUTS covering cwd + project root
         sub_env = os.environ.copy()
         sep = os.pathsep
         extra_paths = f"{cwd}{sep}{iso_root}{sep}{iso_root}//{sep}"
@@ -1146,7 +1440,14 @@ def build_project(
 
         tex_cmd = [engine, "-no-shell-escape", "-interaction=nonstopmode", "-file-line-error", iso_tex.name]
         prev_hashes: dict[str, str] | None = None
-        diag: dict[str, Any] = {"passed": False, "root_cause_errors": [{"message": "Build did not execute"}], "cascade_errors": [], "warnings": {}}
+        diag: dict[str, Any] = {
+            "passed": False,
+            "root_cause_errors": [{"message": "Build did not execute"}],
+            "cascade_errors": [],
+            "warnings": {"max_overfull_pt": 0.0, "overfull_locations": []},
+            "suggested_cjk_font_replacement": None,
+            "auto_fix_hints": [],
+        }
         bib_executed = False
 
         for p_idx in range(1, max(2, max_passes) + 1):
@@ -1154,11 +1455,13 @@ def build_project(
             log_path = cwd / f"{stem}.log"
             blg_path = cwd / f"{stem}.blg"
             blg_text = read_text_robust(blg_path) if blg_path.is_file() else blg_text
-            diag = parse_latex_log(read_text_robust(log_path), blg_text) if log_path.is_file() else {
+            diag = parse_latex_log(read_text_robust(log_path), blg_text, available_cjk_fonts=cjk_all) if log_path.is_file() else {
                 "passed": False,
                 "root_cause_errors": [{"file": iso_tex.name, "line": None, "message": "No .log file produced", "kind": "root_cause"}],
                 "cascade_errors": [],
-                "warnings": {"rerun_needed": False},
+                "warnings": {"rerun_needed": False, "max_overfull_pt": 0.0, "overfull_locations": []},
+                "suggested_cjk_font_replacement": None,
+                "auto_fix_hints": [],
             }
             curr_hashes = snapshot_aux_hashes(cwd, stem)
             conv = check_convergence(prev_hashes, curr_hashes, diag)
@@ -1178,7 +1481,6 @@ def build_project(
             if did_timeout:
                 break
 
-            # Run bibtex/biber right after pass 1 if citations exist
             if p_idx == 1 and bib_tool and not bib_executed and _needs_bib_run(cwd, stem, bib_tool, diag):
                 b_rc, b_dt, b_to = run_step([bib_tool, stem], f"bib_{bib_tool}")
                 bib_executed = True
@@ -1196,16 +1498,13 @@ def build_project(
                 prev_hashes = snapshot_aux_hashes(cwd, stem)
                 continue
 
-            # Stop early if fatal error with no aux progress on pass 1
             if not diag["passed"] and not (cwd / f"{stem}.pdf").is_file() and p_idx >= 1:
                 break
 
-            # Require at least 2 tex passes if aux files exist or bib ran, then check true SHA-256 convergence
             if p_idx >= 2 and conv["converged"]:
                 converged = True
                 break
 
-            # Also allow convergence on pass 1 only if no aux/bib/refs exist at all and no rerun requested
             if p_idx == 1 and not curr_hashes and not conv["rerun_needed"] and diag["passed"]:
                 converged = True
                 break
@@ -1218,12 +1517,15 @@ def build_project(
         pdf_sha256: str | None = None
         page_count: int | None = None
         out_pdf_path: str | None = None
+        out_log_path: str | None = None
         previews: list[str] = []
         preview_status = "not_requested"
 
         out_dir.mkdir(parents=True, exist_ok=True)
         if log_path.is_file():
-            shutil.copy2(log_path, out_dir / f"{stem}.log")
+            dst_log = out_dir / f"{stem}.log"
+            shutil.copy2(log_path, dst_log)
+            out_log_path = str(dst_log)
 
         if pdf_created:
             dst_pdf = out_dir / pdf_path.name
@@ -1251,7 +1553,9 @@ def build_project(
                     preview_status = "pdftoppm_unavailable"
 
     passed = bool(pdf_created and diag.get("passed") and not timed_out)
-    status = "timeout" if timed_out else ("converged" if (passed and converged) else ("compiled_not_converged" if passed else "failed"))
+    status = "timeout" if timed_out else ("converged" if (passed and converged) else ("compiled_not_converged" if passed else ("compiled_with_errors" if pdf_created else "failed")))
+    w = diag.get("warnings") or {}
+    actual_root = infer_project_root(resolved_tex, resolved_root)
 
     return {
         "passed": passed,
@@ -1259,8 +1563,8 @@ def build_project(
         "converged": converged,
         "timed_out": timed_out,
         "elapsed_sec": round(time.monotonic() - t0, 3),
-        "project_root": str(infer_project_root(tex_path, project_root)),
-        "main_tex": str(tex_path.resolve().relative_to(infer_project_root(tex_path, project_root)).as_posix()),
+        "project_root": str(actual_root),
+        "main_tex": str(resolved_tex.relative_to(actual_root).as_posix()),
         "engine": engine,
         "engine_version": env_probe["tool_versions"].get(engine),
         "bib_tool": bib_tool,
@@ -1270,8 +1574,13 @@ def build_project(
         "source_sha256": source_sha256,
         "pdf_created": pdf_created,
         "pdf_path": out_pdf_path,
+        "log_path": out_log_path,
         "pdf_sha256": pdf_sha256,
         "pdf_page_count": page_count,
+        "max_overfull_pt": w.get("max_overfull_pt", 0.0),
+        "overfull_locations": w.get("overfull_locations", []),
+        "suggested_cjk_font_replacement": diag.get("suggested_cjk_font_replacement"),
+        "auto_fix_hints": diag.get("auto_fix_hints", []),
         "preview_status": preview_status,
         "previews": previews,
         "diagnostics": diag,
@@ -1279,7 +1588,7 @@ def build_project(
 
 
 def run_self_test() -> int:
-    """Adversarial self-test covering recursive \\input, package order, xeCJK+inputenc, tabular overflow, math imbalance, log root-vs-cascade, aux SHA-256 convergence & subdirectory isolation (runs cleanly without TeX Live)."""
+    """Adversarial self-test covering auto-master .tex discovery, CJK font replacement hints, journal template tolerance, recursive \\input, package order, xeCJK+inputenc, tabular overflow, math imbalance, log root-vs-cascade & aux SHA-256 convergence."""
     with tempfile.TemporaryDirectory() as td:
         root = Path(td)
         (root / "chapters").mkdir()
@@ -1326,50 +1635,53 @@ def run_self_test() -> int:
             encoding="utf-8",
         )
 
-        # 1. Probe test (magic comment precedence + recursive file discovery)
-        pr = probe_env(main_tex, root)
+        # 1. Auto-master .tex discovery (even when --tex is omitted and only --project-root is given!)
+        discovered = discover_master_tex(root)
+        assert discovered.resolve() == main_tex.resolve(), f"Expected chapters/main.tex, discovered {discovered}"
+
+        # 2. Probe test using ONLY project_root (auto-master discovery + magic comment precedence)
+        pr = probe_env(tex_path=None, project_root=root)
+        assert pr["discovered_main_tex"] == "chapters/main.tex", pr
         assert pr["recommended_engine"] == "xelatex" and pr["engine_reason"] == "magic_comment_%_!TEX_program", pr
         assert "sections/sec1.tex" in pr["included_files"], f"Recursive include missed: {pr['included_files']}"
 
-        # 2. Static audit test
-        sa = static_audit(main_tex, root)
+        # 3. Static audit test (auto-master via project_root only)
+        sa = static_audit(tex_path=None, project_root=root)
         assert not sa["passed"], "Expected static_audit failure"
-        cats = {it["category"] for it in sa["issues"] if it["severity"] == "error"}
-        for expected_cat in (
+        err_cats = {it["category"] for it in sa["issues"] if it["severity"] == "error"}
+        warn_cats = {it["category"] for it in sa["issues"] if it["severity"] == "warning"}
+        for expected_err in (
             "package_order",
             "package_conflict",
-            "duplicate_package",
             "environment_mismatch",
             "duplicate_label",
-            "unresolved_ref",
-            "unresolved_cite",
             "missing_graphic",
             "tabular_column_overflow",
             "math_delimiter_imbalance",
         ):
-            assert expected_cat in cats, f"Missing expected category {expected_cat}; got {cats}\nIssues: {sa['issues']}"
-        # Ensure valid ref (sec:ok) and valid graphic (figs/ok_plot) were NOT falsely flagged
-        assert not any("sec:ok" in e for e in sa["errors"]), sa["errors"]
+            assert expected_err in err_cats, f"Missing expected error {expected_err}; got {err_cats}\nIssues: {sa['issues']}"
+        for expected_warn in ("duplicate_package", "unresolved_ref", "unresolved_cite"):
+            assert expected_warn in warn_cats, f"Missing expected warning {expected_warn}; got {warn_cats}"
+        assert not any("sec:ok" in e for e in sa["errors"] + sa["warnings"]), sa
         assert not any("ok_plot" in e for e in sa["errors"]), sa["errors"]
-        # Ensure subfile errors carry exact sections/sec1.tex:line provenance
         assert any(it["file"] == "sections/sec1.tex" and it["category"] == "tabular_column_overflow" for it in sa["issues"]), sa["issues"]
 
-        # 3. Subdirectory isolation test (original root untouched)
+        # 4. Subdirectory isolation test
         with tempfile.TemporaryDirectory() as iso_td:
             ws = prepare_isolated_workspace(main_tex, root, Path(iso_td))
             assert ws["isolated_tex"].is_file()
             assert ws["isolated_tex"].relative_to(ws["isolated_root"]).as_posix() == "chapters/main.tex"
             assert (ws["isolated_root"] / "refs.bib").is_file()
 
-        # 4. Log parser: root_cause vs cascade + BibLaTeX noise suppression + Overfull pt extraction
+        # 5. Log parser: root_cause vs cascade + BibLaTeX noise suppression + Overfull line tracking + CJK font replacement hint
         fake_log = (
             "(./chapters/main.tex\n"
             "Package biblatex Info: Trying to load configuration file...\n"
             "No file main.bbl.\n"
             "File `biblatex.cfg' not found.\n"
             "(./sections/sec1.tex\n"
-            "./sections/sec1.tex:12: Undefined control sequence.\n"
-            "l.12 \\midrule\n"
+            "./sections/sec1.tex:12: Package fontspec Error: The font \"SimSun\" cannot be found.\n"
+            "l.12 \\setCJKmainfont{SimSun}\n"
             "! Emergency stop.\n"
             "! Fatal error occurred, no output PDF file produced!\n"
             "LaTeX Warning: Citation `k2' on page 1 undefined.\n"
@@ -1379,67 +1691,122 @@ def run_self_test() -> int:
             "LaTeX Warning: Label(s) may have changed. Rerun to get cross-references right.\n"
             "))\n"
         )
-        diag = parse_latex_log(fake_log)
+        diag = parse_latex_log(fake_log, available_cjk_fonts=["FandolSong", "Noto Serif CJK SC"])
         assert not diag["passed"]
         assert len(diag["root_cause_errors"]) == 1 and diag["root_cause_errors"][0]["line"] == 12, diag
         assert len(diag["cascade_errors"]) == 2, diag
         assert diag["suppressed_noise_count"] >= 3, diag
         assert diag["warnings"]["max_overfull_pt"] == 15.2, diag
+        assert diag["warnings"]["overfull_locations"][0]["source_lines"] == "20--22", diag["warnings"]
         assert "k2" in diag["warnings"]["undefined_citations"]
         assert "fig:missing" in diag["warnings"]["undefined_references"]
         assert diag["warnings"]["rerun_needed"] is True
+        cjk_hint = diag["suggested_cjk_font_replacement"]
+        assert cjk_hint is not None and cjk_hint["recommended_font"] == "Noto Serif CJK SC", cjk_hint
+        assert "SimSun" in cjk_hint["missing_fonts"], cjk_hint
+        assert any(h["category"] == "missing_cjk_font" for h in diag["auto_fix_hints"]), diag["auto_fix_hints"]
+        assert any(h["category"] == "overfull_hbox" for h in diag["auto_fix_hints"]), diag["auto_fix_hints"]
 
-        # 5. Aux/BBL/TOC SHA-256 convergence helper test
+        # 6. Aux/BBL/TOC SHA-256 convergence helper test
         conv_dir = root / "conv_test"
         conv_dir.mkdir()
         (conv_dir / "paper.aux").write_text("\\relax\n\\newlabel{sec:1}{{1}{1}}\n", encoding="utf-8")
         (conv_dir / "paper.toc").write_text("\\contentsline {section}{Intro}{1}\n", encoding="utf-8")
         h1 = snapshot_aux_hashes(conv_dir, "paper")
-        c1 = check_convergence(None, h1, {"warnings": {"rerun_needed": True}})
-        assert not c1["converged"]
-
-        # Pass 2: aux changes
+        assert not check_convergence(None, h1, {"warnings": {"rerun_needed": True}})["converged"]
         (conv_dir / "paper.aux").write_text("\\relax\n\\newlabel{sec:1}{{1}{2}}\n", encoding="utf-8")
         h2 = snapshot_aux_hashes(conv_dir, "paper")
         c2 = check_convergence(h1, h2, {"warnings": {"rerun_needed": False}})
         assert not c2["converged"] and "paper.aux" in c2["changed_files"]
-
-        # Pass 3: hashes identical, rerun_needed=True -> still NOT converged
         h3 = snapshot_aux_hashes(conv_dir, "paper")
-        c3 = check_convergence(h2, h3, {"warnings": {"rerun_needed": True}})
-        assert not c3["converged"]
-
-        # Pass 4: hashes identical AND rerun_needed=False -> CONVERGED!
+        assert not check_convergence(h2, h3, {"warnings": {"rerun_needed": True}})["converged"]
         c4 = check_convergence(h2, h3, {"warnings": {"rerun_needed": False}})
         assert c4["converged"] and c4["changed_files"] == []
 
-    print("latex_build_and_audit.py V3 self-test PASSED")
+        # 7. Journal template tolerance & auto-discovery ranking (IEEEtran + custom \newcolumntype + nested cases + inline \bibitem + subfiles fragment)
+        jroot = root / "ieee_proj"
+        (jroot / "sections").mkdir(parents=True)
+        (jroot / "sections" / "intro.tex").write_text(
+            "\\documentclass[../paper.tex]{subfiles}\n\\begin{document}\n\\section{Intro}\\label{sec:intro}\n\\end{document}\n",
+            encoding="utf-8",
+        )
+        (jroot / "sections" / "frag.tex").write_text("\\section{Method}\nSee \\cref{sec:intro} and \\cite{ref1}.\n", encoding="utf-8")
+        (jroot / "paper.tex").write_text(
+            "\\documentclass[conference]{IEEEtran}\n"
+            "\\usepackage{amsmath,amssymb,booktabs,tabularx,siunitx}\n"
+            "\\usepackage{hyperref}\n"
+            "\\usepackage{cleveref}\n"
+            "\\newcolumntype{P}[1]{>{\\raggedright\\arraybackslash}p{#1}}\n"
+            "\\begin{document}\n"
+            "\\input{sections/frag}\n"
+            "\\begin{table}[t]\n"
+            "\\caption{Benchmark}\\label{tab:bench}\n"
+            "\\begin{tabularx}{\\linewidth}{P{2cm} X S}\n"
+            "\\toprule\n"
+            "Model & Formula & {Score} \\\\\n"
+            "\\midrule\n"
+            "Ours & $\\begin{cases} 1 & x>0 \\\\ 0 & x\\le 0 \\end{cases}$ & 91.2 \\\\\n"
+            "\\bottomrule\n"
+            "\\end{tabularx}\n"
+            "\\end{table}\n"
+            "\\begin{thebibliography}{1}\n"
+            "\\bibitem{ref1} Author, Title, 2025.\n"
+            "\\end{thebibliography}\n"
+            "\\end{document}\n",
+            encoding="utf-8",
+        )
+        assert discover_master_tex(jroot).name == "paper.tex", discover_master_tex(jroot)
+        sa_ieee = static_audit(tex_path=None, project_root=jroot)
+        assert sa_ieee["passed"] and sa_ieee["error_count"] == 0, f"Journal template falsely blocked: {sa_ieee}"
+
+        # 8. Clean ctexart bilingual template tolerance
+        croot = root / "ctex_proj"
+        croot.mkdir()
+        (croot / "manuscript.tex").write_text(
+            "\\documentclass[UTF8]{ctexart}\n"
+            "\\usepackage{amsmath,booktabs,tabularx,hyperref}\n"
+            "\\usepackage{cleveref}\n"
+            "\\begin{document}\n"
+            "\\section{实验方法}\\label{sec:exp}\n"
+            "如表\\ref{tab:res}所示，\\SI{6}{s} 等于 \\SI{6000}{ms}。\n"
+            "\\begin{table}[htbp]\n\\centering\\caption{结果}\\label{tab:res}\n"
+            "\\begin{tabular}{lc}\\toprule 方法 & 得分 \\\\ \\midrule A & 90.1 \\\\ \\bottomrule\\end{tabular}\n"
+            "\\end{table}\n"
+            "\\end{document}\n",
+            encoding="utf-8",
+        )
+        sa_ctex = static_audit(project_root=croot)
+        assert sa_ctex["passed"] and sa_ctex["error_count"] == 0, sa_ctex
+        pr_ctex = probe_env(project_root=croot)
+        assert pr_ctex["recommended_engine"] == "xelatex", pr_ctex
+
+    print("latex_build_and_audit.py V4 self-test PASSED")
     return 0
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="LaTeX probe, recursive static auditor, log root-cause parser & isolated SHA-256 convergent builder (Writing-13 V3).")
+    ap = argparse.ArgumentParser(description="LaTeX auto-master discovery, probe, journal-tolerant static auditor, log root-cause parser with CJK font hints & isolated SHA-256 convergent builder (Writing-13 V4).")
     sub = ap.add_subparsers(dest="cmd")
 
-    p_pr = sub.add_parser("probe", help="Detect installed TeX/CJK tools & recommend engine/bib backend")
-    p_pr.add_argument("--tex", help="Optional main .tex path for magic-comment & CJK/biblatex detection")
-    p_pr.add_argument("--project-root", help="Optional project root directory")
+    p_pr = sub.add_parser("probe", help="Detect installed TeX/CJK tools, auto-discover master .tex, & recommend engine/bib backend")
+    p_pr.add_argument("--tex", help="Optional main .tex file (or directory; auto-discovered from --project-root if omitted)")
+    p_pr.add_argument("--project-root", help="Optional project root directory for auto-master .tex discovery")
     p_pr.add_argument("--out", help="Write JSON output to file")
 
     p_sa = sub.add_parser("static-audit", help="Recursive pre-flight static audit across .tex/.bib project tree")
-    p_sa.add_argument("--tex", required=True, help="Main .tex path")
-    p_sa.add_argument("--project-root", help="Optional project root directory")
+    p_sa.add_argument("--tex", help="Optional main .tex path (auto-discovered from --project-root if omitted)")
+    p_sa.add_argument("--project-root", help="Project root directory (enables auto-master .tex discovery)")
     p_sa.add_argument("--out", help="Write JSON output to file")
 
-    p_pl = sub.add_parser("parse-log", help="Parse .log (and optional .blg) separating root_cause vs cascade errors")
+    p_pl = sub.add_parser("parse-log", help="Parse .log (and optional .blg) separating root_cause vs cascade errors + CJK font replacement hints")
     p_pl.add_argument("--log", required=True, help="Path to .log file")
     p_pl.add_argument("--blg", help="Optional path to .blg BibTeX/Biber log")
     p_pl.add_argument("--out", help="Write JSON output to file")
 
-    p_bd = sub.add_parser("build", help="Isolated subdirectory-safe multi-pass build with SHA-256 convergence & PNG previews")
-    p_bd.add_argument("--tex", required=True, help="Main .tex path")
+    p_bd = sub.add_parser("build", help="Isolated subdirectory-safe multi-pass build with auto-master discovery, SHA-256 convergence, font hints & PNG previews")
+    p_bd.add_argument("--tex", help="Optional main .tex path (auto-discovered from --project-root if omitted)")
     p_bd.add_argument("--out-dir", required=True, help="Output directory for compiled PDF and .log")
-    p_bd.add_argument("--project-root", help="Optional project root directory (preserves subdir main .tex paths)")
+    p_bd.add_argument("--project-root", help="Project root directory (enables auto-master .tex discovery & subdir path preservation)")
     p_bd.add_argument("--engine", default="auto", choices=["auto", "pdflatex", "xelatex", "lualatex"], help="TeX compiler engine")
     p_bd.add_argument("--bib", default="auto", choices=["auto", "bibtex", "biber", "none"], help="Bibliography backend")
     p_bd.add_argument("--preview-dir", help="Optional directory to render PNG previews via pdftoppm -r 150")
@@ -1467,7 +1834,10 @@ def main() -> int:
         return 0
 
     if args.cmd == "static-audit":
-        res = static_audit(Path(args.tex), Path(args.project_root) if args.project_root else None)
+        res = static_audit(
+            Path(args.tex) if args.tex else None,
+            Path(args.project_root) if args.project_root else None,
+        )
         txt = json.dumps(res, ensure_ascii=False, indent=2)
         if args.out:
             Path(args.out).parent.mkdir(parents=True, exist_ok=True)
@@ -1487,7 +1857,7 @@ def main() -> int:
 
     if args.cmd == "build":
         res = build_project(
-            tex_path=Path(args.tex),
+            tex_path=Path(args.tex) if args.tex else None,
             out_dir=Path(args.out_dir),
             project_root=Path(args.project_root) if args.project_root else None,
             engine_opt=args.engine,

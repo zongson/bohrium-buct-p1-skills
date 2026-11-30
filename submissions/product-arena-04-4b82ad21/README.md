@@ -1,57 +1,67 @@
-# Writing-08｜引言与相关工作写作 (`writing-intro-related-work`)
+# Writing-08｜引言与相关工作写作 (`writing-intro-related-work` v4.0)
 
-面向学术论文引言（Introduction）与相关工作（Related Work）写作任务的**零外部依赖、7 门自动审计 + Fail-Closed 写盘保护** Harbor Skill，系统解决“立得住、分得清、说得实、对得上”四大写作痛点。
+面向学术论文引言（Introduction）与相关工作（Related Work）写作任务的**零外部依赖、三表证据脊梁 + 2 级严控审计（`HARD_ERROR` vs `ADVISORY_WARN`）** Harbor Skill，系统解决“立得住、分得清、说得实、对得上”四大写作痛点，同时杜绝因风格提示误删已核验成品。
 
-## 核心能力与 7 门审计架构
+## 核心架构：三表脊梁 + 2 级严控审计
 
-| 门禁 | 拦截目标 | 自动化实现 (`scripts/intro_rw_auditor.py`) |
-|---|---|---|
-| **Gate 1** | 套话空转开头（立得住） | 中英文黑名单（`"With the rapid development"`、`"In recent years, ... has attracted"`、`"plays a crucial role"`、`"has witnessed rapid"`、`"随着……快速发展"`、`"近年来，……受到了广泛关注"`、`"在当今社会"`） |
-| **Gate 2** | 逐篇按年流水账（分得清） | 检测同一段落内连续 ≥3 句按年份/逐篇罗列且缺乏主题归纳对比（EN/ZH 均覆盖） |
-| **Gate 3** | 未注册/编造引用（对得上） | 屏蔽代码/公式后交叉核对 `[n]`、`\cite{k}`、`[@k]`、`(Author, Year)`，阻断白名单外引用 |
-| **Gate 4** | 孤立研究空白 & 缺边界（说得实） | 校验 `gap_to_evidence` 每条均引用 ≥1 篇已核实文献且携带非空 `boundary` 适用范围 |
-| **Gate 5** | 贡献失锚 & 夸大范围（对得上） | 校验每条贡献 1-to-1 绑定正文/图表/实验真实锚点且携带非空 `boundary`，拦截 `"no prior work exists"` |
-| **Gate 6** | 未完成占位符 | 拦截 `TODO`、`TBD`、`XXX`、`FIXME`、`[insert`、`待补充` 并检查分类维度深度 |
-| **Gate 7** | Harbor 契约一致性 | 校验 `case_id` 精确类型/值及全部 `output_contract` 字段与枚举 |
-| **Fail-Closed 写盘保护** | 防止旧正式稿残留被下游误提交 | 传入 `--final-out <path>` 时，有任意硬错误仅写 `<path>.review.md` 并**删除陈旧 `<path>`**（退出码 1）；全部 0 硬错误才写出干净正式稿（退出码 0） |
+### 1. 三表证据脊梁 (3-Table Evidence Backbone)
+1. **Multi-Dimensional Related Work Comparison Matrix**：`Theme/Axis | Representative Works | Core Assumption | Strength | Concrete Limitation`
+2. **Evidence-Derived Research Gap Table**：`Gap ID | Derived From Cited Limitations | Applicability Boundary | Why Unresolved`
+3. **1-to-1 Contribution-to-Manuscript Anchor Matrix**：`Contribution | Concrete Claim | Manuscript Section/Method/Table/Fig | Scope Boundary`
+
+### 2. 严格 2 级门禁分离 (`scripts/intro_rw_auditor.py`)
+
+| 门禁 | 严重度 | 检查目标 | `--final-out` 行为 |
+|---|---|---|---|
+| **Gate 3** | `HARD_ERROR` | 未注册/编造引用（`[n]` / `\cite{k}` / `[@k]` / `(Author, Year)`） | 阻断正式稿，仅写 `.review.md` 并删旧正式稿（退出码 `1`） |
+| **Gate 4** | `HARD_ERROR` | 孤立研究空白（无 Gap 或 0 篇白名单文献支撑 / 引用未注册来源） | 阻断正式稿（退出码 `1`） |
+| **Gate 5** | `HARD_ERROR` | 贡献失锚（无贡献或缺少具体章节/方法/表/图/实验锚点） | 阻断正式稿（退出码 `1`） |
+| **Gate 6** | `HARD_ERROR` | 未完成占位符（`TODO` / `TBD` / `XXX` / `FIXME` / `[insert` / `待补充`） | 阻断正式稿（退出码 `1`） |
+| **Gate 7** | `HARD_ERROR` | Harbor `output_contract` 与 `case_id` 精确一致性 | 阻断正式稿（退出码 `1`） |
+| **Gate 1** | `ADVISORY_WARN` | 中英文空转套话开头提示 | 报告提示以供润色，**不删除干净正式稿**（退出码 `0`） |
+| **Gate 2** | `ADVISORY_WARN` | 连续 ≥3 句按年/逐篇流水账节奏提示 | 报告提示以供润色，**不删除干净正式稿**（退出码 `0`） |
+| **Gate 4/5/6** | `ADVISORY_WARN` | 缺失显式 `boundary` 措辞、过强断言、`taxonomy_groups < 2` 或单组 `> 5` 篇拆分建议 | 报告提示以供润色，**不删除干净正式稿**（退出码 `0`） |
+
+### 3. Direct-on-Output 零搬运支持
+`audit` 支持直接读取 `--result /app/output/result.json`（省略 `--traceability` 即可），自动识别 `gap_to_evidence` / `research_gaps` / `gaps`、`contributions` / `contribution_matrix`、`taxonomy_groups` / `related_work_matrix` 等常用键别名。
 
 ## 目录结构
 
 ```text
 .
-├── SKILL.md                                     # Agent 执行主规范（CARS + 7 门审计 + Fail-Closed）
-├── README.md                                    # 项目说明与本地自测指南
+├── SKILL.md                                     # Agent 执行主规范（v4.0 三表脊梁 + 3 命令 SOP + 2 级审计）
+├── README.md                                    # 项目说明、2 级门禁表与本地自测指南
 ├── scripts/
-│   ├── intro_rw_auditor.py                      # V3 跨格式文献矩阵构建与 7 门 Fail-Closed 审计引擎
+│   ├── intro_rw_auditor.py                      # V4 跨格式文献矩阵构建与 2 级严控审计引擎
 │   └── verify_contract.py                       # Harbor output_contract 递归校验器
 ├── references/
-│   ├── field_checklist.md                       # 边界声明与 Fail-Closed 防旧稿残留核对卡
-│   └── synthesis_templates_and_checks.md        # CARS 模板、追溯表结构与中英套话黑名单
+│   ├── field_checklist.md                       # 三表证据脊梁、2 级门禁与安全写盘现场核对卡
+│   └── synthesis_templates_and_checks.md        # 三表模板、result.json 键别名表与 2 级检查规则
 └── examples/
-    └── minimal_example.md                       # 最小完整调用示例（非正式评测答案）
+    └── minimal_example.md                       # 3 命令 + 三表脊梁最小调用示例（非正式评测答案）
 ```
 
 ## 快速自测 (Local Verification)
 
-所有脚本仅依赖 Python 3 标准库，可直接离线执行对抗性测试（使用 `-B` 避免生成 `__pycache__`）：
+所有脚本仅依赖 Python 3 标准库，可直接离线运行对抗性测试（使用 `-B` 避免生成 `__pycache__`）：
 
 ```bash
 python3 -B scripts/intro_rw_auditor.py --self-test
 python3 -B scripts/verify_contract.py --self-test
 ```
 
-## CLI 速查
+## CLI 速查（仅 3 条核心命令，与 `--help` 100% 一致）
 
 ```bash
 # 1. 跨格式解析 .bib/.json/.jsonl/.csv/.md 文献池并生成分类骨架
 python3 scripts/intro_rw_auditor.py build-matrix \
   --input-dir /input --out /app/work/corpus_matrix.json
 
-# 2. 7 门自动审计 + Fail-Closed 写盘保护
+# 2. 2 级自动审计 + 安全写盘（可直接读 --result，--traceability 可选）
 python3 scripts/intro_rw_auditor.py audit \
   --draft /app/work/draft.md \
   --matrix /app/work/corpus_matrix.json \
-  --traceability /app/output/evidence_traceability.json \
+  [--traceability /app/output/evidence_traceability.json] \
   --case /input/case.json \
   --result /app/output/result.json \
   --final-out /app/output/intro_and_related_work.md \
@@ -63,5 +73,5 @@ python3 scripts/verify_contract.py /input/case.json /app/output/result.json
 
 ## 适用边界与限制
 
-1. **严格基于提供材料**：所有引用必须来自 `/input` 文献池；脚本不联网抓取外部论文，材料不足时应如实写入 `uncertainty` 与 `status: "partial"`。
-2. **语义转述保真需 Agent 协同**：脚本保证 0 套话开头、0 流水账、0 未注册引用、0 孤立空白、0 缺失边界与 0 未审旧稿残留；他人结论的学术转述准确性仍由 Agent 对照原文逐句把关。
+1. **严格基于提供材料**：所有引用必须来自 `/input` 文献池；脚本不联网抓取外部论文，材料不足时如实写入 `uncertainty` 与 `status: "partial"`。
+2. **语义转述保真需 Agent 协同**：脚本保证 0 未注册引用、0 孤立空白、0 失锚贡献、0 占位符与 0 契约错误，并对套话、流水账和边界措辞给出清晰优化提示；他人结论的学术转述准确性仍由 Agent 对照原文逐句把关。

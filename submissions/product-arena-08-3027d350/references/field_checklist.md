@@ -1,13 +1,16 @@
-# 边界现场核对卡 — Reading-01（混合扫描页、稀疏双栏与无框三线表）
+# 边界现场核对卡 — Reading-01（覆盖率对账、脚注/题注保护、稀疏双栏与无框三线表 V4）
 
-- **典型陷阱（虚构示意）**：第 3 页存在原生表题和页脚，但正文/表体为扫描图像或无竖线 booktabs 三线表；或某页左右仅有少量短行（稀疏双栏，如投稿日期与 DOI 左右排布），错误拆成双栏顺序，或把表内文本重复混入正文。
-- **脚本自动处理（`pdf_parser_toolkit.py` v3.0）**：
-  1. **稀疏双栏守卫**：要求左右两侧均存在多行（≥ 2 行）、垂直跨度充分（≥ max(36pt, 0.06×页高)）、垂直区间存在重叠且中央留白清晰（≥ max(12pt, 0.025×页宽)），避免将对齐短语误判为双栏。
-  2. **开放式三线表恢复与去重**：除原生 `find_tables` / `pdfplumber` 外，依次启用矢量横线几何（`booktabs_vector`）与空白列对齐（`whitespace_alignment`）恢复开放科研表格，并原子过滤覆盖率 ≥ 0.85 的表内重复文本块。
-  3. **定向非重叠 OCR 覆盖**：对无文字层（`< 80` 字符）、PUA/CID 乱码或显式 `--ocr-pages 1,3-5` 页面调用 `pdftoppm`/`fitz` + `tesseract`（或 `pytesseract`），仅在中心点不与健康原生块重叠处补入 OCR 行，并将被替换的原始乱码文本保留在 `garbled_provenance`。
-- **Agent 必须视觉裁定**：使用 `render` 子命令渲染存疑页：
+- **典型失分陷阱（虚构示意）**：
+  1. 复杂排版/三线表去重/页眉页脚过滤静默丢弃了页底脚注（`* Corresponding author...`、`1 ...`、`† ...`）、边栏图注（`Fig. 2.` / `表 1`）、公式行 `(1)` 或正文续行，导致后续抽取缺关键条件或数值。
+  2. 某页左右仅有少量短行（稀疏双栏，如投稿日期与 DOI），误拆双栏顺序，或把表内文本重复混入正文。
+  3. 某页同时含原生文字与扫描插表/字体乱码，或跨页续表被误拆。
+- **脚本自动防线（`pdf_parser_toolkit.py` v4.0）**：
+  1. **逐页原生文本覆盖率对账（Coverage Reconciliation）**：每页将 `parsed_blocks + tables + marginalia` 的非空白字符及逐行内容与原始原生文本比对；凡 `coverage_ratio < 0.88`，自动记入 `low_coverage_pages[]`、列出精确 `missing_lines[]`，并默认追加 `block_type: "recovered_fallback"`（`needs_review: true` + 精确 `page`/`bbox`），确保零静默丢字。
+  2. **安全页眉/页脚过滤**：顶部/底部边缘行凡含**脚注标记（`1`, `*`, `†`, `注：`, `Corresponding author`）、图表题注（`Fig.`, `Table`, `图`, `表`）、公式编号 `(1)` 或正文续行**一律强制保留在正文中，只隔离真正复现页眉页脚与独立页码。
+  3. **稀疏双栏守卫 + 开放三线表恢复 + 非重叠 OCR**：要求左右栏均 ≥ 2 行、足够垂直跨度与重叠及清晰中缝才分栏；依次启用 `find_tables` → `booktabs_vector` → `whitespace_alignment` 并原子去重表内块；定向非重叠 OCR 覆盖保留 `garbled_provenance`。
+- **Agent 必须定向视觉裁定（仅针对标红页）**：
   ```bash
-  python3 /skills/weekly-skill/scripts/pdf_parser_toolkit.py render \
-    --input /input/<target.pdf> --pages 3 --dpi 180 --out-dir /app/work/pages
+  python3 -B /skills/weekly-skill/scripts/pdf_parser_toolkit.py render \
+    --input /input/<target.pdf> --pages <low_cov_or_suspect_pages> --dpi 180 --out-dir /app/work/pages
   ```
-  核对合并单元格空位、负号、上下标、希腊字母及跨页续表（`continues_prev: true`）首尾行归属；客观看不清处标注 `[UNREADABLE: pN bbox=...]` 并如实写入 `uncertainty`，最后跑完 `validate_output.py` 与 `verify_contract.py`。
+  核对 `low_coverage_pages` 中的 `recovered_fallback` 块、合并单元格空位、负号、上下标、希腊字母及 `continues_prev: true` 跨页续表行边界；客观看不清处标注 `[UNREADABLE: pN bbox=...]` 并如实写入 `uncertainty`，最后跑完 `validate_output.py`（`--structure` 可选）与 `verify_contract.py`。

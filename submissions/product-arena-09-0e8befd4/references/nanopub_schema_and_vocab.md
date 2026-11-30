@@ -1,6 +1,6 @@
-# Nanopublication Schema, Controlled Ontology Vocabulary & Quality Rubrics (v3.0)
+# Nanopublication Schema, Controlled Ontology Vocabulary & 2-Tier Quality Rubrics (v4.0)
 
-This reference defines the normative data contract, controlled ontology predicate vocabulary (`ro:`, `biolink:`, `cito:`, `sio:`, `schema:`), strict curator/author isolation rules, 4-named-graph TriG invariants, and partial-isolation validation rules used by `reading-nanopublication` v3.0 and `scripts/nanopub_toolkit.py`.
+This reference defines the normative data contract, direct-on-output claim loading, controlled ontology predicate vocabulary (`ro:`, `biolink:`, `cito:`, `sio:`, `schema:`), strict curator/author isolation rules, resilient quote grounding, 2-tier severity model, and 4-named-graph TriG invariants used by `reading-nanopublication` v4.0 and `scripts/nanopub_toolkit.py`.
 
 ---
 
@@ -19,27 +19,29 @@ Every Nanopublication MUST consist of **exactly four non-empty, pairwise-distinc
 
 ---
 
-## 2. Nanopublication Bundle Schema (JSON)
+## 2. Direct-on-Output Bundle Schema (JSON)
+
+`nanopub_toolkit.py export` (and `validate` / `build`) reads claims directly from `/app/output/result.json` OR `/app/work/claims.json`, accepting top-level keys `nanopublications`, `claims`, `assertions`, `nanopubs`, `items`, `records` (or nested inside `result`/`data`/`bundle`).
 
 ### 2.1 Top-Level Bundle Fields
 - `case_id` (string): Exact `case_id` from `/input/case.json`.
 - `curator` (string, recommended): Curator/agent URI or identifier written exclusively to `:pubinfo` (`pav:createdBy`), e.g., `"urn:agent:reading-nanopublication-skill"` or an independent curator ORCID URI.
-- `nanopublications` (array[object]): List of atomic Nanopublication objects.
+- `nanopublications` (or `claims` / `assertions`, array[object]): List of atomic Nanopublication objects.
 
 ### 2.2 Per-Claim Object (`nanopublications[i]`)
-- `id` (or `nanopub_id`, string): Stable local ID (`np_001`, ...).
+- `id` (or `nanopub_id` / `claim_id`, string): Stable local ID (`np_001`, ...).
 - `assertion` (object):
-  - `statement` (string, required): Single, self-contained, atomic falsifiable proposition (<= 280 chars, single sentence, no unsplit compound connectors).
+  - `statement` (string, required): Single, self-contained, atomic falsifiable proposition (<= 280 chars, single sentence, avoid unsplit compound connectors).
   - `subject` (string or `{label, type, identifier}`, required): Acting entity, intervention, catalyst, variable, or model.
   - `predicate` (string, required): Controlled key from Section 3 OR direct CURIE with prefix `ro:`, `biolink:`, `cito:`, `sio:`, or `schema:`.
   - `object` (string or `{label, type, identifier}`, required): Affected entity, outcome, metric, or comparator.
   - `polarity` (string, required): `"positive"` | `"negative"` | `"neutral"` | `"no_effect"`.
-  - `conditions` (string or array[string], required): Experimental/contextual qualifiers (temperature, concentration, species, dataset, sample size `n`). Use `"unspecified_in_source"` / `["unspecified_in_source"]` only when truly absent in source.
+  - `conditions` (string or array[string], recommended): Experimental/contextual qualifiers (temperature, concentration, species, dataset, sample size `n`). Use `["unspecified_in_source"]` when absent in paper.
 - `evidence` (object):
   - `evidence_type` (string, required):
     - Core 3-tier: `direct_evidence` | `inferred_from_data` | `cited_background`
     - Granular aliases (auto-mapped to core tier in TriG/JSON-LD): `direct_experimental`, `observational`, `computational_simulation` (-> `direct_evidence`); `theoretical_derivation`, `indirect_inference` (-> `inferred_from_data`); `cited_prior_work` (-> `cited_background`).
-  - `quote` (string, required): Verbatim minimum sufficient quote copied directly from source text (must pass grounding check when `--source` is supplied).
+  - `quote` (string, required): Verbatim minimum sufficient quote from source text.
   - `locator` (object or string, required): Concrete source coordinates (`page`, `section`, `paragraph`, `table`/`figure`).
 - `provenance` (object):
   - `doi` / `paper_id` / `source_title` / `title` / `identifiers` (at least one required; use `"not_reported"` for unavailable DOIs — never fabricate).
@@ -94,8 +96,10 @@ All short predicate keys below compile deterministically to declared ontology CU
 
 ---
 
-## 4. Atomicity & Fault-Tolerant Partial-Isolation Rules
+## 4. Resilient Quote Grounding & 2-Tier Severity Rules (V4)
 
-1. **Compound-Sentence Guard**: Statements containing semicolons (`;`), multiple sentences, contrast/additive connectors (`whereas`, `while`, `moreover`, `furthermore`, `respectively`, `however`, `同时`, `而且`, `然而`, `分别`), or coordinated finite verb clauses (`X increases A and decreases B`) trigger `compound_assertion_split_recommended` — split into separate atomic claims.
-2. **Partial-Isolation Guarantee**: During `export --source <file>`, any claim failing quote grounding, controlled predicate validation, or curator/author isolation is isolated into `rejected_claims[]` with exact failure reasons while every valid claim still compiles cleanly into syntax-audited TriG & JSON-LD (`status: "partial"`).
-3. **TriG Syntax & Prefix Completeness (`audit-trig`)**: Every exported `.trig` file is deterministically verified for balanced `{}` braces, 4 non-empty named graphs per Nanopublication, declared `@prefix` for every CURIE, valid IRI/literal escaping, and optional `rdflib` parse verification.
+1. **Hyphenation / Greek / Linearized-Math Resilient Quote Grounding**: Before checking verbatim grounding against `--source` (single file or `/input` directory), `nanopub_toolkit.py` repairs line-end hyphenation (`photo-\ncatalyst` → `photocatalyst`), normalizes Unicode dashes/quotes, Greek letters (`α↔alpha`, `β↔beta`, `μ↔mu`), subscripts/superscripts (`CO₂↔CO2`, `cm⁻²↔cm^-2`), and whitespace, falling back to `>= 80%` normalized token overlap. Truly fabricated quotes (`< 80%`) fail with `evidence_quote_grounding_failed` and are isolated into `rejected_claims[]`.
+2. **2-Tier Severity**:
+   - **`WARNING` (non-blocking — claim remains valid and exports cleanly)**: `compound_assertion_warning` (multi-clause connectors, semicolons, coordinated finite verbs, length > 280), missing optional `conditions`, duplicate semantic hash, polarity contradiction notice.
+   - **`ERROR` (claim isolated into `rejected_claims[]`, valid claims still export)**: `curator_author_conflation`, `provenance_pubinfo_role_leak`, `uncontrolled_predicate`, `evidence_quote_grounding_failed`, missing core fields, or TriG syntax/prefix failure in `audit-trig`.
+3. **Automatic TriG Syntax & Prefix Audit**: Every `export` / `build` run automatically executes `audit-trig` verifying balanced `{}` braces, 4 non-empty named graphs per Nanopublication, declared `@prefix` for every CURIE, valid IRI/literal escaping, and optional `rdflib` parse verification.

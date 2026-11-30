@@ -1,12 +1,12 @@
-# Minimal Invocation Example — Reading-01 (`reading-pdf-parser` v3.0)
+# Minimal Invocation Example — Reading-01 (`reading-pdf-parser` v4.0)
 
-> **示例 — 非正式评测答案（Synthetic Example — NOT an Official Evaluation Answer）**：以下为用于演示 V3 接口、命令参数与输出契约的最小合成样例，不代表任何正式评测案例答案。
+> **示例 — 非正式评测答案（Synthetic Example — NOT an Official Evaluation Answer）**：以下为用于演示 V4 三步契约优先流程、逐页覆盖率对账与可选 `--structure` 校验的最小合成样例，不代表任何正式评测案例答案。
 
 ## 1. Synthetic Input (`/input/case.json`)
 
 ```json
 {
-  "case_id": "demo-reading01-v3",
+  "case_id": "demo-reading01-v4",
   "input_files": ["demo_2col_booktabs.pdf"],
   "output_contract": {
     "type": "object",
@@ -18,46 +18,47 @@
 }
 ```
 
-## 2. V3 Invocation Steps
+## 2. V4 Three-Step Invocation
 
 ```bash
 # Step 1: Probe runtime backends & per-page health
-python3 /skills/weekly-skill/scripts/pdf_parser_toolkit.py probe \
+python3 -B /skills/weekly-skill/scripts/pdf_parser_toolkit.py probe \
   --input /input/demo_2col_booktabs.pdf \
   --out /app/work/probe.json
 
-# Step 2: Parse with auto OCR routing (or explicit --ocr-pages for mixed/degraded pages)
-python3 /skills/weekly-skill/scripts/pdf_parser_toolkit.py parse \
+# Step 2: Parse with auto OCR routing, safer marginalia filter & page coverage reconciliation
+python3 -B /skills/weekly-skill/scripts/pdf_parser_toolkit.py parse \
   --input /input/demo_2col_booktabs.pdf \
   --mode auto \
-  --ocr-pages 3 \
-  --out-json /app/output/document_structure.json \
+  --out-json /app/work/document_structure.json \
   --out-md /app/output/parsed_document.md
 
-# Step 3: Render suspect page(s) to PNG for visual table/formula verification
-python3 /skills/weekly-skill/scripts/pdf_parser_toolkit.py render \
+# Step 2b: Render ONLY flagged suspect pages (low_coverage_pages / continues_prev / OCR pages)
+python3 -B /skills/weekly-skill/scripts/pdf_parser_toolkit.py render \
   --input /input/demo_2col_booktabs.pdf \
-  --pages 1,3 \
+  --pages 3 \
   --dpi 180 \
   --out-dir /app/work/pages
 
-# Step 4: Dual deterministic verification
-python3 /skills/weekly-skill/scripts/validate_output.py \
+# Step 3: Dual deterministic verification (--structure optional)
+python3 -B /skills/weekly-skill/scripts/validate_output.py \
   --case /input/case.json \
   --result /app/output/result.json \
-  --structure /app/output/document_structure.json \
+  --structure /app/work/document_structure.json \
   --report /app/work/audit_report.json
 
-python3 /skills/weekly-skill/scripts/verify_contract.py \
+python3 -B /skills/weekly-skill/scripts/verify_contract.py \
   /input/case.json \
   /app/output/result.json
 ```
+
+*(When a case specifies custom parsed fields in `output_contract` without requiring `document_structure.json`, omit `--structure`: `python3 -B /skills/weekly-skill/scripts/validate_output.py --case /input/case.json --result /app/output/result.json`.)*
 
 ## 3. Illustrative Output (`/app/output/result.json` — 示例 — 非正式评测答案)
 
 ```json
 {
-  "case_id": "demo-reading01-v3",
+  "case_id": "demo-reading01-v4",
   "status": "completed",
   "sections": [
     {"section_id": "sec_1", "level": 2, "number": "1", "title": "Introduction", "page": 1, "block_id": "p1_b02"}
@@ -80,7 +81,7 @@ python3 /skills/weekly-skill/scripts/verify_contract.py \
   "uncertainty": [],
   "change_records": [
     {"action": "isolated_header", "page": 1, "reason": "top_band_running_header"},
-    {"action": "ocr_overlay", "page": 3, "reason": "pua_cid_garbled_region_replaced_with_provenance"}
+    {"action": "coverage_verified", "page": 3, "reason": "visually_confirmed_recovered_fallback_footnote_via_render"}
   ]
 }
 ```

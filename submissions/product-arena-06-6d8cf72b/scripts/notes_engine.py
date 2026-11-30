@@ -1,16 +1,18 @@
 #!/usr/bin/env python3
-"""Zero-dependency V3 structured paper-notes engine (Reading-10).
+"""Zero-dependency V4 structured paper-notes engine (Reading-10).
 
-Capabilities:
+V4 Architecture (Direct-on-Output Adaptive Auditing + 2-Tier Severity Separation):
   1. outline: Schema-adaptive ingestion (Markdown, TXT, JSON flat/paragraphs/blocks/nested sections,
      JATS/TEI XML, PDF via fitz/pdfplumber/pypdf/pdftotext) assigning deterministic section_id,
      para_id, exact Unicode char span [char_start, char_end), and 12-char SHA-256 prefix.
-  2. dedup-knowledge: Acronym/synonym clustering that preserves distinct experimental conditions,
-     flags missing provenance_role / anchors / conditions, and detects numeric/polarity conflicts.
-  3. audit-notes: Dynamic requested_fields scoping (CLI or auto-read from case.json), verbatim
-     quote grounding, digit-transposition detection (e.g. 41 vs 14, 2.35 vs 2.53), cross-section
-     numeric conflict detection, author-work vs cited-work verification, not_reported honesty,
-     and searchable Markdown/YAML rendering.
+  2. dedup-knowledge (optional, recommended when atomic cards > 10): Acronym/synonym clustering
+     preserving distinct experimental conditions across adaptive keys (knowledge_units / atomic_knowledge / findings).
+  3. audit-notes: Direct-on-output adaptive auditor accepting /app/output/result.json (any
+     output_contract schema), /app/output/structured_notes.md (Markdown headings/bullets/tables),
+     or a draft JSON. Separates HARD_ERROR (rc=1: broken/nonexistent anchor_id, fabricated quote
+     <35% token overlap, case_id/output_contract failure) from CRITICAL_REVIEW & ADVISORY (rc=0:
+     possible_digit_transposition, cross_section_conflicts, cited-work provenance check, optional
+     missing subfields) so legitimate paraphrases and custom schemas are NEVER falsely blocked.
 """
 
 from __future__ import annotations
@@ -36,6 +38,8 @@ FLOAT_REF_RE = re.compile(
 )
 ACRONYM_DEF_RE = re.compile(r"([A-Za-z][A-Za-z0-9\- ]{3,60}?)\s*\(([A-Z][A-Z0-9\-]{1,12}s?)\)")
 NUM_TOKEN_RE = re.compile(r"(?<![A-Za-z0-9_])([+-]?\d+(?:,\d{3})*(?:\.\d+)?%?)(?![A-Za-z0-9_])")
+ANCHOR_ID_RE = re.compile(r"\b(P\d+-[A-Za-z0-9_]+-Para\d+)\b")
+QUOTED_SNIPPET_RE = re.compile(r'["“]([^"”\n]{8,300})["”]')
 CITED_MARKER_RE = re.compile(
     r"(\[\d+(?:\s*[-,]\s*\d+)*\]|\([A-Z][A-Za-z\-]+(?:\s+et\s+al\.?)?,?\s*(?:19|20)\d{2}[a-z]?\)|\b(?:prior\s+work|previous\s+stud(?:y|ies)|earlier\s+work)\b|先前研究|已有研究|文献\s*\[\d+\])",
     re.IGNORECASE,
@@ -111,6 +115,29 @@ METRIC_KEYWORDS = (
     "准确率", "选择性", "收率", "转化率", "召回率", "精确率", "过电位", "效率",
 )
 
+SECTION_CONTAINER_KEYS = (
+    "section_summaries", "sections", "summary", "summaries", "chapter_summaries",
+    "section_notes", "outline_summary",
+)
+CARD_CONTAINER_KEYS = (
+    "paper_card", "card", "fields", "structured_card", "metadata_card",
+    "extracted_fields", "structured_fields", "extraction",
+)
+KNOWLEDGE_CONTAINER_KEYS = (
+    "knowledge_units", "atomic_knowledge", "atomic_units", "findings",
+    "key_findings", "claims", "facts", "takeaways",
+)
+
+JSON_TYPES: dict[str, Any] = {
+    "object": dict,
+    "array": list,
+    "string": str,
+    "boolean": bool,
+    "integer": int,
+    "number": (int, float),
+    "null": type(None),
+}
+
 
 def infer_role(title: str) -> str:
     for role, pat in ROLE_RULES:
@@ -142,8 +169,32 @@ def _digits_only(raw: str) -> str:
     return re.sub(r"\D", "", raw)
 
 
+def _tokenize_for_grounding(text: str) -> list[str]:
+    """Tokenize mixed Latin/numeric words and individual CJK characters for accurate overlap scoring."""
+    return re.findall(r"[a-z0-9]+|[\u4e00-\u9fff]", normalize_ws(text))
+
+
+def quote_overlap_ratio(quote: str, source_text: str) -> float:
+    """Compute grounding score in [0.0, 1.0] between a quote and source text."""
+    nq = normalize_ws(quote)
+    ns = normalize_ws(source_text)
+    if not nq or not ns:
+        return 0.0
+    if nq in ns:
+        return 1.0
+    q_toks = set(_tokenize_for_grounding(nq))
+    s_toks = set(_tokenize_for_grounding(ns))
+    if not q_toks:
+        return 0.0
+    return len(q_toks & s_toks) / len(q_toks)
+
+
+def quote_grounds_in(quote: str, source_text: str, threshold: float = 0.78) -> bool:
+    return quote_overlap_ratio(quote, source_text) >= threshold
+
+
 def detect_digit_transpositions(note_text: str, source_text: str) -> list[dict[str, str]]:
-    """Detect numbers in note_text that do not appear in source_text but are digit transpositions of source numbers."""
+    """Detect numbers in note_text absent from source_text that are digit transpositions of source numbers."""
     note_nums = extract_numbers(note_text)
     src_nums = extract_numbers(source_text)
     if not note_nums or not src_nums:
@@ -176,7 +227,6 @@ def detect_digit_transpositions(note_text: str, source_text: str) -> list[dict[s
                 continue
             if n_has_dot and s_norm.find(".") != n_dot_pos:
                 continue
-            # Also require sign compatibility if signed
             if n_norm.startswith("-") != s_norm.startswith("-"):
                 continue
             pair = (n_raw, s_raw)
@@ -343,7 +393,6 @@ def build_outline_from_text(raw: str, source_name: str = "paper", input_format: 
             pos += 1
             continue
 
-        # Find end of current paragraph chunk (double newline or form feed)
         m_sep = re.search(r"(?:\n[ \t]*\n|\f)", normalized[pos:])
         end_pos = pos + m_sep.start() if m_sep else length
         chunk_raw = normalized[pos:end_pos]
@@ -431,7 +480,13 @@ def build_outline_from_json(data: Any, source_name: str = "paper.json") -> dict[
     records: list[dict[str, Any]] = []
     sec_counter = [0]
 
-    def add_section_paras(title: str, items: list[Any], level: int = 2, page_default: int = 1, sec_id_override: str | None = None) -> None:
+    def add_section_paras(
+        title: str,
+        items: list[Any],
+        level: int = 2,
+        page_default: int = 1,
+        sec_id_override: str | None = None,
+    ) -> None:
         sec_counter[0] += 1
         sid = sec_id_override or f"S{sec_counter[0]}"
         for p in items:
@@ -637,11 +692,21 @@ def _norm_condition(val: Any) -> str:
 
 
 def dedup_knowledge(notes: dict[str, Any]) -> dict[str, Any]:
-    """Normalize acronyms/synonyms, preserve distinct experimental conditions, and audit card completeness."""
-    units = list(notes.get("knowledge_units") or [])
+    """Normalize acronyms/synonyms, preserve distinct experimental conditions, and audit card completeness.
+
+    Adapts automatically to knowledge_units / atomic_knowledge / atomic_units / findings / key_findings.
+    """
+    target_key = "knowledge_units"
+    for k in KNOWLEDGE_CONTAINER_KEYS:
+        if isinstance(notes.get(k), list):
+            target_key = k
+            break
+    units = list(notes.get(target_key) or [])
     alias_map: dict[str, str] = {}
     for u in units:
-        ct = str(u.get("canonical_term", "")).strip()
+        if not isinstance(u, dict):
+            continue
+        ct = str(u.get("canonical_term") or u.get("term") or u.get("concept") or u.get("title") or "").strip()
         base = re.sub(r"[^a-z0-9\u4e00-\u9fff]+", " ", ct.lower()).strip()
         if not base:
             continue
@@ -651,7 +716,8 @@ def dedup_knowledge(notes: dict[str, Any]) -> dict[str, Any]:
             ak = re.sub(r"[^a-z0-9\u4e00-\u9fff]+", " ", str(al).lower()).strip()
             if ak:
                 alias_map[ak] = target_base
-        for m in ACRONYM_DEF_RE.finditer(f"{ct} {u.get('statement', '')}"):
+        stmt = str(u.get("statement") or u.get("claim") or u.get("content") or u.get("summary") or "")
+        for m in ACRONYM_DEF_RE.finditer(f"{ct} {stmt}"):
             full_k = re.sub(r"[^a-z0-9\u4e00-\u9fff]+", " ", m.group(1).lower()).strip()
             acr_k = m.group(2).lower().strip()
             target = alias_map.get(full_k, full_k)
@@ -666,23 +732,26 @@ def dedup_knowledge(notes: dict[str, Any]) -> dict[str, Any]:
     quality_warnings: list[str] = []
 
     for idx, u in enumerate(units, start=1):
-        term = str(u.get("canonical_term", "")).strip()
+        if not isinstance(u, dict):
+            continue
+        term = str(u.get("canonical_term") or u.get("term") or u.get("concept") or u.get("title") or "").strip()
         k = canonical_key(term, alias_map)
         cond_raw = u.get("preconditions") if u.get("preconditions") is not None else u.get("conditions")
         cond_key = _norm_condition(cond_raw)
         prov_role = str(u.get("provenance_role", "")).strip()
-        u_anchors = list(u.get("anchors") or [])
-        if u.get("evidence_anchor") and u["evidence_anchor"] not in u_anchors:
-            u_anchors.append(str(u["evidence_anchor"]))
+        u_anchors = [str(a) for a in (u.get("anchors") or []) if str(a).strip()]
+        for ak in ("evidence_anchor", "anchor_id", "anchor"):
+            if u.get(ak) and str(u[ak]) not in u_anchors:
+                u_anchors.append(str(u[ak]))
 
         if not u_anchors:
-            quality_warnings.append(f"ku[{idx}]({term!r}): missing evidence_anchor/anchors")
+            quality_warnings.append(f"{target_key}[{idx}]({term!r}): missing evidence_anchor/anchors")
         if prov_role not in VALID_PROVENANCE_ROLES:
             quality_warnings.append(
-                f"ku[{idx}]({term!r}): missing or invalid provenance_role {prov_role!r} (expected author_work|cited_prior_work|inferred)"
+                f"{target_key}[{idx}]({term!r}): missing or invalid provenance_role {prov_role!r} (expected author_work|cited_prior_work|inferred)"
             )
         if not cond_key and str(cond_raw or "").strip().lower() not in ("not_reported", "unspecified_in_source"):
-            quality_warnings.append(f"ku[{idx}]({term!r}): missing applicable preconditions/conditions")
+            quality_warnings.append(f"{target_key}[{idx}]({term!r}): missing applicable preconditions/conditions")
 
         bucket_key = (k, cond_key)
         if bucket_key not in merged:
@@ -700,23 +769,26 @@ def dedup_knowledge(notes: dict[str, Any]) -> dict[str, Any]:
             merged[bucket_key] = item
         else:
             prev = merged[bucket_key]
-            prev_nums = set(extract_numbers(str(prev.get("statement", ""))))
-            cur_nums = set(extract_numbers(str(u.get("statement", ""))))
+            prev_stmt = str(prev.get("statement") or prev.get("claim") or prev.get("content") or "")
+            cur_stmt = str(u.get("statement") or u.get("claim") or u.get("content") or "")
+            prev_nums = set(extract_numbers(prev_stmt))
+            cur_nums = set(extract_numbers(cur_stmt))
             if prev_nums and cur_nums and prev_nums != cur_nums:
                 contradictions.append({
-                    "canonical_term": prev["canonical_term"],
+                    "canonical_term": prev.get("canonical_term") or term,
                     "condition_key": cond_key or "unspecified",
-                    "prev_statement": prev.get("statement"),
-                    "new_statement": u.get("statement"),
+                    "prev_statement": prev_stmt,
+                    "new_statement": cur_stmt,
                     "anchors": sorted(set(prev["anchors"]) | set(u_anchors)),
                 })
-            extra_alias = {term} if term and term != prev["canonical_term"] else set()
+            kept_term = str(prev.get("canonical_term") or prev.get("term") or prev.get("concept") or "")
+            extra_alias = {term} if term and term != kept_term else set()
             prev["aliases"] = sorted(set(prev["aliases"]) | set(u.get("aliases") or []) | extra_alias)
             prev["anchors"] = sorted(set(prev["anchors"]) | set(u_anchors))
-            merges.append({"kept": prev["canonical_term"], "merged": term, "key": k, "condition_key": cond_key})
+            merges.append({"kept": kept_term, "merged": term, "key": k, "condition_key": cond_key})
 
     out = dict(notes)
-    out["knowledge_units"] = list(merged.values())
+    out[target_key] = list(merged.values())
     out["dedup_merges"] = merges
     out["distinct_condition_variants"] = preserved_variants
     out["contradictions"] = contradictions
@@ -724,31 +796,16 @@ def dedup_knowledge(notes: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
-def quote_grounds_in(quote: str, source_text: str) -> bool:
-    nq = normalize_ws(quote)
-    ns = normalize_ws(source_text)
-    if not nq:
-        return False
-    if nq in ns:
-        return True
-    q_toks = set(re.findall(r"[a-z0-9\u4e00-\u9fff]+", nq))
-    s_toks = set(re.findall(r"[a-z0-9\u4e00-\u9fff]+", ns))
-    return bool(q_toks) and (len(q_toks & s_toks) / len(q_toks)) >= 0.78
-
-
 def detect_cross_section_conflicts(anchor_doc: dict[str, Any]) -> list[dict[str, Any]]:
     """Detect numeric contradictions across distinct sections sharing the same metric keyword."""
     anchors = anchor_doc.get("anchors") or {}
-    # metric -> list of (section_id, role, anchor_id, num_str, snippet)
     observations: dict[str, list[dict[str, Any]]] = {}
 
     for aid, info in anchors.items():
         text = str(info.get("text", ""))
-        low = text.lower()
         nums = extract_numbers(text)
         if not nums:
             continue
-        # Inspect sentence-level metric + number pairings
         for sent in re.split(r"(?<=[.!?。！？])\s+", text):
             s_low = sent.lower()
             s_nums = extract_numbers(sent)
@@ -782,7 +839,6 @@ def detect_cross_section_conflicts(anchor_doc: dict[str, Any]) -> list[dict[str,
                     continue
                 if a["norm_value"] == b["norm_value"]:
                     continue
-                # Prioritize high-signal abstract/intro vs result/discussion/table conflicts
                 roles = {a["canonical_role"], b["canonical_role"]}
                 if not ({"abstract", "result"} <= roles or {"abstract", "discussion"} <= roles or {"abstract", "limitation"} <= roles or a["is_percent"]):
                     continue
@@ -814,7 +870,7 @@ def resolve_requested_fields(
     cli_requested: list[str] | None,
     case_doc: dict[str, Any] | None,
 ) -> list[str] | None:
-    """Resolve dynamic requested_fields from CLI flag or case.json; returns None if full default template applies."""
+    """Resolve dynamic requested_fields from CLI flag or case.json; returns None if unspecified."""
     raw_list: list[str] = []
     if cli_requested:
         for item in cli_requested:
@@ -842,162 +898,496 @@ def resolve_requested_fields(
     return mapped
 
 
+def _check_contract_node(spec: Any, val: Any, path: str, hard_errors: list[str]) -> None:
+    """Lightweight recursive contract check matching verify_contract.py for JSON outputs."""
+    if not isinstance(spec, dict):
+        return
+    expected_type = spec.get("type")
+    if isinstance(expected_type, str) and expected_type in JSON_TYPES:
+        ok = isinstance(val, JSON_TYPES[expected_type])
+        if expected_type in ("integer", "number") and isinstance(val, bool):
+            ok = False
+        if not ok:
+            hard_errors.append(f"output_contract {path}: expected type '{expected_type}', got {type(val).__name__}")
+            return
+    if isinstance(spec.get("enum"), list) and val not in spec["enum"]:
+        hard_errors.append(f"output_contract {path}: value {val!r} not in allowed enum {spec['enum']}")
+    if isinstance(val, list) and isinstance(spec.get("items"), dict):
+        for idx, item in enumerate(val):
+            _check_contract_node(spec["items"], item, f"{path}[{idx}]", hard_errors)
+    if isinstance(val, dict):
+        req = spec.get("required")
+        if isinstance(req, list):
+            for key in req:
+                if isinstance(key, str) and key not in val:
+                    hard_errors.append(f"output_contract {path}: missing required key '{key}'")
+        props = spec.get("properties")
+        if isinstance(props, dict):
+            for key, sub_spec in props.items():
+                if key in val and isinstance(sub_spec, dict):
+                    _check_contract_node(sub_spec, val[key], f"{path}.{key}", hard_errors)
+
+
+def _check_case_contract(case_doc: dict[str, Any], notes_doc: dict[str, Any], hard_errors: list[str]) -> None:
+    """Validate case_id exact value/type and output_contract required fields."""
+    if "case_id" in case_doc:
+        if "case_id" not in notes_doc:
+            hard_errors.append("output_contract: result missing 'case_id'")
+        elif notes_doc["case_id"] != case_doc["case_id"] or type(notes_doc["case_id"]) is not type(case_doc["case_id"]):
+            hard_errors.append(
+                f"output_contract: case_id exact value/type mismatch: expected {case_doc['case_id']!r}, got {notes_doc['case_id']!r}"
+            )
+    contract = case_doc.get("output_contract")
+    if isinstance(contract, dict):
+        root_schema = (
+            contract.get("result_json") if isinstance(contract.get("result_json"), dict)
+            else (contract.get("schema") if isinstance(contract.get("schema"), dict) else contract)
+        )
+        _check_contract_node(root_schema, notes_doc, "result", hard_errors)
+        containers = [contract] + ([root_schema] if root_schema is not contract else [])
+        for box in containers:
+            for field_key in ("required_fields", "result_json_fields", "fields"):
+                raw_fields = box.get(field_key)
+                names: list[str] = []
+                if isinstance(raw_fields, dict):
+                    names = list(raw_fields.keys())
+                elif isinstance(raw_fields, list):
+                    for entry in raw_fields:
+                        if isinstance(entry, str):
+                            names.append(entry)
+                        elif isinstance(entry, dict) and entry.get("name") and entry.get("required", True):
+                            names.append(str(entry["name"]))
+                for name in names:
+                    if name not in notes_doc:
+                        hard_errors.append(f"output_contract: missing required field '{name}'")
+    elif isinstance(contract, list):
+        for entry in contract:
+            if isinstance(entry, str) and entry.isidentifier() and entry not in notes_doc:
+                hard_errors.append(f"output_contract: missing required field '{entry}'")
+
+
+def _extract_anchor_ids_from_dict(d: dict[str, Any]) -> list[str]:
+    """Extract any explicitly provided anchor IDs from a JSON dict entry."""
+    found: list[str] = []
+    for k in ("anchor_id", "evidence_anchor", "source_anchor", "anchor"):
+        v = d.get(k)
+        if isinstance(v, str) and v.strip():
+            found.append(v.strip())
+    for k in ("anchors", "evidence_anchors", "source_anchors"):
+        v = d.get(k)
+        if isinstance(v, list):
+            for x in v:
+                if isinstance(x, str) and x.strip():
+                    found.append(x.strip())
+        elif isinstance(v, str) and v.strip():
+            found.extend(ANCHOR_ID_RE.findall(v) or [v.strip()])
+    return list(dict.fromkeys(found))
+
+
+def _extract_statement_from_dict(d: dict[str, Any]) -> str:
+    for k in ("statement", "value", "summary", "claim", "finding", "content", "text", "description", "detail"):
+        v = d.get(k)
+        if isinstance(v, str) and v.strip():
+            return v.strip()
+        if isinstance(v, list) and all(isinstance(x, str) for x in v):
+            return " ".join(x.strip() for x in v if x.strip())
+    return ""
+
+
+def _extract_quote_from_dict(d: dict[str, Any]) -> str:
+    for k in ("quote", "verbatim_quote", "evidence_quote", "source_quote"):
+        v = d.get(k)
+        if isinstance(v, str) and v.strip():
+            return v.strip()
+    return ""
+
+
+def _parse_markdown_notes(raw_md: str) -> dict[str, Any]:
+    """Parse structured Markdown notes (YAML frontmatter + headings + bullets/tables) for direct auditing."""
+    text = raw_md.replace("\r\n", "\n").replace("\r", "\n")
+    meta: dict[str, Any] = {}
+    body = text
+    if text.startswith("---\n"):
+        end_fm = text.find("\n---", 4)
+        if end_fm != -1:
+            fm_block = text[4:end_fm]
+            body = text[end_fm + 4:]
+            for line in fm_block.splitlines():
+                if ":" in line:
+                    k, v = line.split(":", 1)
+                    meta[k.strip()] = v.strip().strip('"').strip("'")
+
+    cur_heading = "Document"
+    items: list[dict[str, Any]] = []
+    conflict_text_parts: list[str] = []
+    in_uncertainty_sec = False
+
+    for line_no, raw_line in enumerate(body.splitlines(), start=1):
+        line = raw_line.strip()
+        if not line:
+            continue
+        hm = MD_HEADING_RE.match(line)
+        if hm:
+            cur_heading = hm.group(2).strip()
+            in_uncertainty_sec = bool(re.search(r"uncertain|conflict|contradict|limitation|矛盾|不确定|冲突", cur_heading, re.I))
+            continue
+        if in_uncertainty_sec:
+            conflict_text_parts.append(line)
+
+        # Skip markdown table separator rows
+        if re.match(r"^\|[\s:\-|]+\|$", line):
+            continue
+
+        aids = ANCHOR_ID_RE.findall(line)
+        quotes = QUOTED_SNIPPET_RE.findall(line)
+        if not aids and not quotes:
+            continue
+
+        # Detect provenance_role tags like [author_work] or `author_work`
+        pm = re.search(r"\b(author_work|cited_prior_work|inferred)\b", line)
+        prole = pm.group(1) if pm else None
+
+        # Strip quotes when building statement so digit-transposition compares note prose against quote/source
+        stmt = QUOTED_SNIPPET_RE.sub("", line)
+        stmt = ANCHOR_ID_RE.sub("", stmt).strip(" -*|`")
+        items.append({
+            "context": f"md:{cur_heading}:L{line_no}",
+            "anchors": list(dict.fromkeys(aids)),
+            "quote": quotes[0] if quotes else "",
+            "statement": stmt,
+            "provenance_role": prole,
+        })
+
+    return {
+        "meta": meta,
+        "items": items,
+        "conflict_text": "\n".join(conflict_text_parts) + "\n" + body,
+        "full_text": body,
+    }
+
+
+def load_notes_input(notes_or_path: str | Path | dict[str, Any]) -> tuple[str, Any]:
+    """Load notes from a dict, JSON file, Markdown file, or raw string. Returns (mode, parsed_obj)."""
+    if isinstance(notes_or_path, dict):
+        return "json", notes_or_path
+    if isinstance(notes_or_path, Path):
+        raw = notes_or_path.read_text(encoding="utf-8-sig", errors="replace")
+        ext = notes_or_path.suffix.lower()
+        if ext in (".md", ".markdown", ".txt"):
+            return "markdown", raw
+        try:
+            obj = json.loads(raw)
+            if isinstance(obj, dict):
+                return "json", obj
+        except Exception:
+            pass
+        return "markdown", raw
+
+    raw = str(notes_or_path)
+    stripped = raw.lstrip()
+    if stripped.startswith("{"):
+        try:
+            obj = json.loads(raw)
+            if isinstance(obj, dict):
+                return "json", obj
+        except Exception:
+            pass
+    return "markdown", raw
+
+
 def audit_notes(
     anchor_doc: dict[str, Any],
-    notes_doc: dict[str, Any],
+    notes_doc: dict[str, Any] | str | Path,
     case_doc: dict[str, Any] | None = None,
     requested_fields: list[str] | None = None,
 ) -> dict[str, Any]:
-    """Fail-closed V3 audit: dynamic requested_fields scoping, anchor resolution, quote grounding,
-    digit-transposition detection, cross-section numeric conflicts, and author/cited provenance check.
+    """V4 Adaptive Direct-on-Output Auditor with 2-Tier Severity Separation.
+
+    - Accepts /app/output/result.json (any schema), /app/output/structured_notes.md, or draft JSON.
+    - HARD_ERROR (rc=1, passed=False):
+        1) Broken/nonexistent anchor_id (when anchor IDs are provided/referenced)
+        2) Fabricated quote (<35% token overlap on non-empty quote vs anchored paragraph)
+        3) case_id mismatch or output_contract required-field/type failure (when --case is provided on JSON)
+    - CRITICAL_REVIEW & ADVISORY (rc=0, passed=True):
+        - CRITICAL_REVIEW: possible_digit_transposition, cross_section_conflicts not disclosed in uncertainty,
+          cited_prior_work potentially mislabeled as author_work, missing explicitly requested_fields
+        - ADVISORY: optional missing subfields (provenance_role, preconditions, anchors), loose quote paraphrase (35%-78%)
     """
     anchors = anchor_doc.get("anchors") or {}
-    errors: list[str] = []
-    warnings: list[str] = []
+    hard_errors: list[str] = []
+    critical_review: list[str] = []
+    advisory: list[str] = []
     transpositions: list[dict[str, Any]] = []
+    detected_structure: list[str] = []
 
-    def check_anchor_and_digits(aid: str, quote: str, statement_text: str, ctx: str, prov_role: str | None = None) -> None:
+    mode, loaded = load_notes_input(notes_doc)
+    scoped_fields = resolve_requested_fields(requested_fields, case_doc)
+
+    def check_anchor_item(
+        aid: str,
+        quote: str,
+        statement_text: str,
+        ctx: str,
+        prov_role: str | None = None,
+    ) -> None:
         if aid not in anchors:
-            errors.append(f"{ctx}: unresolved anchor_id {aid!r}")
+            hard_errors.append(f"HARD_ERROR: {ctx}: broken/nonexistent anchor_id {aid!r}")
             return
         src_text = str(anchors[aid].get("text", ""))
-        if quote and not quote_grounds_in(quote, src_text):
-            errors.append(f"{ctx}: quote does not ground in {aid}")
+        quote_clean = quote.strip()
+        quote_grounded_strong = False
+        if quote_clean and len(quote_clean) >= 8:
+            ratio = quote_overlap_ratio(quote_clean, src_text)
+            if ratio < 0.35:
+                hard_errors.append(
+                    f"HARD_ERROR: {ctx}: fabricated quote absent from {aid} (token overlap {ratio:.0%} < 35%)"
+                )
+            elif ratio < 0.78:
+                advisory.append(
+                    f"ADVISORY: {ctx} ({aid}): quote appears paraphrased (token overlap {ratio:.0%}); verify verbatim fidelity"
+                )
+            else:
+                quote_grounded_strong = True
 
-        # Digit-transposition detection between note entry text and anchored source paragraph
-        ref_text = quote if quote and quote_grounds_in(quote, src_text) else src_text
+        # Digit-transposition detection -> CRITICAL_REVIEW (rc=0, never hard-blocks benign paraphrases!)
+        ref_text = quote_clean if quote_grounded_strong else src_text
         for tp in detect_digit_transpositions(statement_text, ref_text):
             msg = (
-                f"ERROR: possible_digit_transposition in {ctx} ({aid}): "
-                f"note has {tp['note_value']!r} vs source {tp['source_value']!r}"
+                f"CRITICAL_REVIEW: possible_digit_transposition in {ctx} ({aid}): "
+                f"note has {tp['note_value']!r} vs source {tp['source_value']!r} — verify this is not a typo"
             )
-            errors.append(msg)
-            transpositions.append({"context": ctx, "anchor_id": aid, **tp})
+            critical_review.append(msg)
+            transpositions.append({"context": ctx, "anchor_id": aid, "severity": "CRITICAL_REVIEW", **tp})
 
-        # Cited prior work mislabeled as author_work
+        # Cited prior work mislabeled as author_work -> CRITICAL_REVIEW
         if prov_role == "author_work" and CITED_MARKER_RE.search(ref_text):
-            warnings.append(
-                f"{ctx} ({aid}): provenance_role is 'author_work' but anchored source contains citation marker(s); verify whether this is 'cited_prior_work'"
+            critical_review.append(
+                f"CRITICAL_REVIEW: {ctx} ({aid}): provenance_role='author_work' but anchored text contains citation markers; verify if 'cited_prior_work'"
             )
 
-    # 1. Section summaries audit
-    for sec in notes_doc.get("section_summaries") or []:
-        sid = sec.get("section_id", "unknown")
-        for idx, kp in enumerate(sec.get("key_points") or [], start=1):
-            ctx = f"section:{sid}.kp[{idx}]"
-            aid = str(kp.get("anchor_id") or kp.get("evidence_anchor") or "")
-            quote = str(kp.get("quote", ""))
-            stmt = str(kp.get("statement", ""))
-            prole = kp.get("provenance_role")
-            if prole is not None and prole not in VALID_PROVENANCE_ROLES:
-                warnings.append(f"{ctx}: non-standard provenance_role {prole!r}")
-            elif prole is None:
-                warnings.append(f"{ctx}: missing provenance_role (expected author_work|cited_prior_work|inferred)")
-            if not aid:
-                errors.append(f"{ctx}: missing anchor_id/evidence_anchor")
-            else:
-                check_anchor_and_digits(aid, quote, stmt, ctx, prole)
+    recorded_conflict_text = ""
 
-    # 2. Paper Card audit with dynamic requested_fields scoping
-    pc = notes_doc.get("paper_card") or {}
-    scoped_fields = resolve_requested_fields(requested_fields, case_doc)
-    fields_to_check = scoped_fields if scoped_fields is not None else list(DEFAULT_REQUIRED_CARD_FIELDS)
-
-    for req_dim in fields_to_check:
-        # Support either canonical name or exact requested name
-        slot = pc.get(req_dim)
-        if slot is None:
-            # Also check reverse alias match if user used short key in paper_card
-            for raw_k, mapped_k in FIELD_ALIAS_MAP.items():
-                if mapped_k == req_dim and raw_k in pc:
-                    slot = pc[raw_k]
-                    break
-        if slot is None:
-            errors.append(f"paper_card missing requested dimension: {req_dim}")
-            continue
-        if isinstance(slot, dict):
-            rs = slot.get("reporting_status")
-            if rs not in VALID_REPORTING_STATUSES:
-                warnings.append(f"paper_card.{req_dim}: missing/non-standard reporting_status {rs!r}")
-            slot_val = str(slot.get("value", ""))
-            slot_quote = str(slot.get("quote", ""))
-            slot_anchors = list(slot.get("anchors") or [])
-            if slot.get("evidence_anchor") and slot["evidence_anchor"] not in slot_anchors:
-                slot_anchors.append(str(slot["evidence_anchor"]))
-            prole = slot.get("provenance_role")
-
-            if rs in ("not_reported", "not_applicable"):
-                # Honesty check: do not demand anchors for honestly not_reported fields
-                if extract_numbers(slot_val) and rs == "not_reported":
-                    warnings.append(
-                        f"paper_card.{req_dim}: marked 'not_reported' yet contains numeric value(s) in value={slot_val!r}"
-                    )
-            else:
-                if not slot_anchors:
-                    errors.append(f"paper_card.{req_dim}: reporting_status={rs!r} requires at least one anchor")
-                for aid in slot_anchors:
-                    check_anchor_and_digits(str(aid), slot_quote, slot_val, f"paper_card.{req_dim}", prole)
-
-    # 3. Knowledge units audit
-    for idx, ku in enumerate(notes_doc.get("knowledge_units") or [], start=1):
-        term = ku.get("canonical_term", f"ku_{idx}")
-        ctx = f"ku:{term}"
-        ku_anchors = list(ku.get("anchors") or [])
-        if ku.get("evidence_anchor") and ku["evidence_anchor"] not in ku_anchors:
-            ku_anchors.append(str(ku["evidence_anchor"]))
-        prole = ku.get("provenance_role")
-        if prole not in VALID_PROVENANCE_ROLES:
-            warnings.append(f"{ctx}: missing/invalid provenance_role {prole!r}")
-        if not ku.get("preconditions") and not ku.get("conditions"):
-            warnings.append(f"{ctx}: missing applicable preconditions/conditions")
-        if not ku_anchors:
-            errors.append(f"{ctx}: missing evidence_anchor/anchors")
-        else:
-            for aid in ku_anchors:
-                check_anchor_and_digits(
-                    str(aid),
-                    str(ku.get("quote", "")),
-                    str(ku.get("statement", "")),
-                    ctx,
-                    str(prole) if prole else None,
+    if mode == "markdown":
+        detected_structure.append("markdown")
+        md_parsed = _parse_markdown_notes(str(loaded))
+        recorded_conflict_text = md_parsed["conflict_text"]
+        if case_doc and "case_id" in case_doc and md_parsed["meta"].get("case_id"):
+            if str(md_parsed["meta"]["case_id"]) != str(case_doc["case_id"]):
+                hard_errors.append(
+                    f"HARD_ERROR: frontmatter case_id {md_parsed['meta']['case_id']!r} != case.json {case_doc['case_id']!r}"
                 )
+        for item in md_parsed["items"]:
+            for aid in item["anchors"]:
+                check_anchor_item(aid, item["quote"], item["statement"], item["context"], item["provenance_role"])
+        if not md_parsed["items"]:
+            advisory.append("ADVISORY: markdown notes contain no P{page}-S{sec}-Para{n} anchor references to verify.")
+    else:
+        assert isinstance(loaded, dict)
+        # Collect conflict disclosure text across uncertainty/contradictions/limitations/notes
+        conflict_bucket = {
+            "uncertainty": loaded.get("uncertainty"),
+            "contradictions": loaded.get("contradictions"),
+            "conflicts": loaded.get("conflicts"),
+            "notes": loaded.get("notes"),
+            "limitations": loaded.get("limitations"),
+        }
+        recorded_conflict_text = json.dumps(conflict_bucket, ensure_ascii=False)
+        audited_obj_ids: set[int] = set()
 
-    # 4. Cross-section numeric conflict detection
+        # 1. Adaptive Section Summaries containers
+        for sk in SECTION_CONTAINER_KEYS:
+            val = loaded.get(sk)
+            if isinstance(val, list) and val:
+                detected_structure.append(f"sections:{sk}")
+                for s_idx, sec in enumerate(val, start=1):
+                    if not isinstance(sec, dict):
+                        continue
+                    sid = str(sec.get("section_id") or sec.get("id") or sec.get("title") or f"S{s_idx}")
+                    # Check section-level anchors if present
+                    sec_aids = _extract_anchor_ids_from_dict(sec)
+                    if sec_aids:
+                        audited_obj_ids.add(id(sec))
+                        for aid in sec_aids:
+                            check_anchor_item(
+                                aid,
+                                _extract_quote_from_dict(sec),
+                                _extract_statement_from_dict(sec),
+                                f"{sk}:{sid}",
+                                sec.get("provenance_role"),
+                            )
+                    # Check nested key_points / points / claims / bullets
+                    for pk in ("key_points", "points", "claims", "bullets", "highlights", "findings"):
+                        pts = sec.get(pk)
+                        if not isinstance(pts, list):
+                            continue
+                        for idx, kp in enumerate(pts, start=1):
+                            if not isinstance(kp, dict):
+                                continue
+                            audited_obj_ids.add(id(kp))
+                            ctx = f"{sk}:{sid}.{pk}[{idx}]"
+                            aids = _extract_anchor_ids_from_dict(kp)
+                            quote = _extract_quote_from_dict(kp)
+                            stmt = _extract_statement_from_dict(kp)
+                            prole = kp.get("provenance_role")
+                            if prole is not None and prole not in VALID_PROVENANCE_ROLES:
+                                advisory.append(f"ADVISORY: {ctx}: non-standard provenance_role {prole!r}")
+                            if not aids:
+                                advisory.append(f"ADVISORY: {ctx}: no anchor_id provided")
+                            else:
+                                for aid in aids:
+                                    check_anchor_item(aid, quote, stmt, ctx, prole)
+
+        # 2. Adaptive Paper Card / Fields containers
+        card_container: dict[str, Any] | None = None
+        card_key_used = ""
+        for ck in CARD_CONTAINER_KEYS:
+            if isinstance(loaded.get(ck), dict):
+                card_container = loaded[ck]
+                card_key_used = ck
+                detected_structure.append(f"card:{ck}")
+                break
+
+        if card_container is not None:
+            for dim_k, slot in card_container.items():
+                if not isinstance(slot, dict):
+                    continue
+                audited_obj_ids.add(id(slot))
+                ctx = f"{card_key_used}.{dim_k}"
+                rs = slot.get("reporting_status")
+                if rs is not None and rs not in VALID_REPORTING_STATUSES:
+                    advisory.append(f"ADVISORY: {ctx}: non-standard reporting_status {rs!r}")
+                slot_val = _extract_statement_from_dict(slot)
+                slot_quote = _extract_quote_from_dict(slot)
+                slot_anchors = _extract_anchor_ids_from_dict(slot)
+                prole = slot.get("provenance_role")
+                if rs in ("not_reported", "not_applicable"):
+                    if rs == "not_reported" and extract_numbers(slot_val):
+                        advisory.append(
+                            f"ADVISORY: {ctx}: marked 'not_reported' yet contains numeric value(s) in {slot_val!r}"
+                        )
+                else:
+                    if not slot_anchors:
+                        advisory.append(f"ADVISORY: {ctx}: no anchor_id attached")
+                    for aid in slot_anchors:
+                        check_anchor_item(aid, slot_quote, slot_val, ctx, prole)
+
+        # Dynamic requested_fields check (ONLY when explicitly requested via CLI or case.json; CRITICAL_REVIEW, never false-blocks!)
+        if scoped_fields is not None:
+            search_dicts: list[dict[str, Any]] = [loaded]
+            if card_container is not None:
+                search_dicts.insert(0, card_container)
+            for req_dim in scoped_fields:
+                found_slot = False
+                for sd in search_dicts:
+                    if req_dim in sd and sd[req_dim] is not None:
+                        found_slot = True
+                        break
+                    for raw_k, mapped_k in FIELD_ALIAS_MAP.items():
+                        if mapped_k == req_dim and raw_k in sd and sd[raw_k] is not None:
+                            found_slot = True
+                            break
+                    if found_slot:
+                        break
+                if not found_slot:
+                    critical_review.append(
+                        f"CRITICAL_REVIEW: requested field {req_dim!r} not found under expected keys; verify coverage against case.json"
+                    )
+
+        # 3. Adaptive Knowledge Units / Findings containers
+        for kk in KNOWLEDGE_CONTAINER_KEYS:
+            units = loaded.get(kk)
+            if isinstance(units, list) and units:
+                detected_structure.append(f"knowledge:{kk}")
+                for idx, ku in enumerate(units, start=1):
+                    if not isinstance(ku, dict):
+                        continue
+                    audited_obj_ids.add(id(ku))
+                    term = str(ku.get("canonical_term") or ku.get("term") or ku.get("id") or f"{kk}_{idx}")
+                    ctx = f"{kk}:{term}"
+                    ku_anchors = _extract_anchor_ids_from_dict(ku)
+                    prole = ku.get("provenance_role")
+                    if prole is not None and prole not in VALID_PROVENANCE_ROLES:
+                        advisory.append(f"ADVISORY: {ctx}: non-standard provenance_role {prole!r}")
+                    if not ku.get("preconditions") and not ku.get("conditions"):
+                        advisory.append(f"ADVISORY: {ctx}: preconditions/conditions not specified")
+                    if not ku_anchors:
+                        advisory.append(f"ADVISORY: {ctx}: no anchor_id attached")
+                    else:
+                        for aid in ku_anchors:
+                            check_anchor_item(
+                                aid,
+                                _extract_quote_from_dict(ku),
+                                _extract_statement_from_dict(ku),
+                                ctx,
+                                str(prole) if prole else None,
+                            )
+
+        # 4. Generic recursive sweep for any other custom schema objects carrying anchors or quotes
+        def walk_custom(obj: Any, path: str) -> None:
+            if isinstance(obj, dict):
+                if id(obj) not in audited_obj_ids:
+                    aids = _extract_anchor_ids_from_dict(obj)
+                    if aids:
+                        audited_obj_ids.add(id(obj))
+                        if "custom_anchored_nodes" not in detected_structure:
+                            detected_structure.append("custom_anchored_nodes")
+                        for aid in aids:
+                            check_anchor_item(
+                                aid,
+                                _extract_quote_from_dict(obj),
+                                _extract_statement_from_dict(obj),
+                                path,
+                                obj.get("provenance_role"),
+                            )
+                for k, v in obj.items():
+                    walk_custom(v, f"{path}.{k}")
+            elif isinstance(obj, list):
+                for idx, item in enumerate(obj):
+                    walk_custom(item, f"{path}[{idx}]")
+
+        walk_custom(loaded, "result")
+
+        # 5. Output contract & case_id check (HARD_ERROR when --case is provided)
+        if case_doc:
+            _check_case_contract(case_doc, loaded, hard_errors)
+
+    # 6. Cross-section numeric conflict detection -> CRITICAL_REVIEW (rc=0, prompts Agent to disclose both values)
     cross_conflicts = detect_cross_section_conflicts(anchor_doc)
     if cross_conflicts:
-        recorded_conflict_text = json.dumps(
-            {
-                "uncertainty": notes_doc.get("uncertainty", []),
-                "contradictions": notes_doc.get("contradictions", []),
-            },
-            ensure_ascii=False,
-        )
+        # Also include full serialized text as fallback check if notes disclosed both numbers in uncertainty/body
         for cf in cross_conflicts:
             v1, v2 = cf["first"]["value"], cf["second"]["value"]
             a1, a2 = cf["first"]["anchor_id"], cf["second"]["anchor_id"]
             if v1 not in recorded_conflict_text or v2 not in recorded_conflict_text:
-                warnings.append(
-                    f"cross_section_numeric_conflict ({cf['metric']}): {a1} reports {v1} vs {a2} reports {v2} — document both in uncertainty/contradictions!"
+                critical_review.append(
+                    f"CRITICAL_REVIEW: cross_section_numeric_conflict ({cf['metric']}): "
+                    f"{a1} reports {v1} vs {a2} reports {v2} — disclose both values and anchors in uncertainty/contradictions!"
                 )
 
-    # 5. Case output_contract required_fields quick check (complemented by verify_contract.py)
-    if case_doc:
-        oc = case_doc.get("output_contract")
-        req_fields = oc.get("required_fields", []) if isinstance(oc, dict) else []
-        for rf in req_fields:
-            if rf not in notes_doc:
-                errors.append(f"Missing output_contract field: {rf}")
+    # Deduplicate preserving order
+    hard_errors = list(dict.fromkeys(hard_errors))
+    critical_review = list(dict.fromkeys(critical_review))
+    advisory = list(dict.fromkeys(advisory))
+    all_warnings = critical_review + advisory
 
     return {
-        "passed": len(errors) == 0,
-        "scoped_fields": fields_to_check,
+        "passed": len(hard_errors) == 0,
+        "input_mode": mode,
+        "detected_structure": detected_structure,
+        "scoped_fields": scoped_fields if scoped_fields is not None else list(DEFAULT_REQUIRED_CARD_FIELDS),
         "dynamic_scoping_active": scoped_fields is not None,
-        "error_count": len(errors),
-        "warning_count": len(warnings),
+        "hard_error_count": len(hard_errors),
+        "critical_review_count": len(critical_review),
+        "advisory_count": len(advisory),
+        "error_count": len(hard_errors),
+        "warning_count": len(all_warnings),
+        "hard_errors": hard_errors,
+        "critical_review": critical_review,
+        "advisory": advisory,
         "digit_transpositions": transpositions,
         "cross_section_conflicts": cross_conflicts,
-        "errors": errors,
-        "warnings": warnings,
+        "errors": hard_errors,
+        "warnings": all_warnings,
     }
 
 
@@ -1007,44 +1397,72 @@ def render_markdown(notes_doc: dict[str, Any], audit_report: dict[str, Any] | No
         f"case_id: {json.dumps(notes_doc.get('case_id', 'unknown'), ensure_ascii=False)}",
         f"status: {json.dumps(notes_doc.get('status', 'partial'), ensure_ascii=False)}",
         "skill: reading-structured-notes",
-        "version: \"3.0\"",
+        'version: "4.0"',
         "---",
         "",
         f"# Structured Paper Notes ({notes_doc.get('case_id', 'unknown')})",
         "",
-        "## Paper Card",
-        "| Dimension | Summary & Preconditions | Status | Provenance Role | Anchors |",
-        "|---|---|---|---|---|",
     ]
-    for k, v in (notes_doc.get("paper_card") or {}).items():
-        if isinstance(v, dict):
-            val = str(v.get("value", "")).replace("|", "\\|")
-            rs = str(v.get("reporting_status", ""))
-            pr = str(v.get("provenance_role", "author_work"))
-            anc = ", ".join(v.get("anchors") or ([v["evidence_anchor"]] if v.get("evidence_anchor") else []))
-            lines.append(f"| {k} | {val} | {rs} | {pr} | {anc} |")
 
-    lines.append("\n## Section-Aligned Summaries")
-    for sec in notes_doc.get("section_summaries") or []:
-        lines.append(f"\n### {sec.get('verbatim_title', sec.get('section_id'))} (`{sec.get('canonical_role', 'body')}`)")
-        if sec.get("purpose"):
-            lines.append(f"- **Purpose**: {sec['purpose']}")
-        for kp in sec.get("key_points") or []:
-            role = kp.get("provenance_role", "unspecified")
-            aid = kp.get("anchor_id") or kp.get("evidence_anchor") or ""
-            lines.append(f"- [{role}] {kp.get('statement', '')} (`{aid}`: \"{kp.get('quote', '')}\")")
-        if sec.get("transition_to_next"):
-            lines.append(f"- **Transition**: {sec['transition_to_next']}")
+    # Adaptive Paper Card rendering
+    card_obj = next((notes_doc[k] for k in CARD_CONTAINER_KEYS if isinstance(notes_doc.get(k), dict)), None)
+    if card_obj:
+        lines.extend([
+            "## Paper Card",
+            "| Dimension | Summary & Preconditions | Status | Provenance Role | Anchors |",
+            "|---|---|---|---|---|",
+        ])
+        for k, v in card_obj.items():
+            if isinstance(v, dict):
+                val = _extract_statement_from_dict(v).replace("|", "\\|")
+                rs = str(v.get("reporting_status", ""))
+                pr = str(v.get("provenance_role", "author_work"))
+                anc = ", ".join(_extract_anchor_ids_from_dict(v))
+                lines.append(f"| {k} | {val} | {rs} | {pr} | {anc} |")
+            else:
+                lines.append(f"| {k} | {str(v).replace('|', chr(92) + '|')} | reported | author_work |  |")
 
-    lines.append("\n## Atomic Knowledge Units")
-    for ku in notes_doc.get("knowledge_units") or []:
-        role = ku.get("provenance_role", "unspecified")
-        cond = ku.get("preconditions") or ku.get("conditions") or "not_reported"
-        anc = ", ".join(ku.get("anchors") or [])
-        lines.append(
-            f"- **{ku.get('canonical_term', '')}** ({ku.get('category', 'concept')}, `{role}`): "
-            f"{ku.get('statement', '')} | Preconditions: {cond} | Anchors: {anc}"
-        )
+    # Adaptive Section Summaries rendering
+    secs = next((notes_doc[k] for k in SECTION_CONTAINER_KEYS if isinstance(notes_doc.get(k), list)), None)
+    if secs:
+        lines.append("\n## Section-Aligned Summaries")
+        for sec in secs:
+            if not isinstance(sec, dict):
+                continue
+            title = sec.get("verbatim_title") or sec.get("title") or sec.get("section_id") or "Section"
+            role = sec.get("canonical_role") or sec.get("role") or "body"
+            lines.append(f"\n### {title} (`{role}`)")
+            if sec.get("purpose"):
+                lines.append(f"- **Purpose**: {sec['purpose']}")
+            if sec.get("summary") and isinstance(sec["summary"], str):
+                aids = ", ".join(_extract_anchor_ids_from_dict(sec))
+                lines.append(f"- {sec['summary']}" + (f" (`{aids}`)" if aids else ""))
+            for pk in ("key_points", "points", "claims", "findings"):
+                for kp in sec.get(pk) or []:
+                    if isinstance(kp, dict):
+                        prole = kp.get("provenance_role", "unspecified")
+                        aids = ", ".join(_extract_anchor_ids_from_dict(kp))
+                        q = _extract_quote_from_dict(kp)
+                        q_part = f': "{q}"' if q else ""
+                        lines.append(f"- [{prole}] {_extract_statement_from_dict(kp)} (`{aids}`{q_part})")
+            if sec.get("transition_to_next"):
+                lines.append(f"- **Transition**: {sec['transition_to_next']}")
+
+    # Adaptive Knowledge Units rendering
+    units = next((notes_doc[k] for k in KNOWLEDGE_CONTAINER_KEYS if isinstance(notes_doc.get(k), list)), None)
+    if units:
+        lines.append("\n## Atomic Knowledge Units")
+        for ku in units:
+            if not isinstance(ku, dict):
+                continue
+            prole = ku.get("provenance_role", "unspecified")
+            cond = ku.get("preconditions") or ku.get("conditions") or "not_reported"
+            anc = ", ".join(_extract_anchor_ids_from_dict(ku))
+            term = ku.get("canonical_term") or ku.get("term") or ku.get("title") or "item"
+            lines.append(
+                f"- **{term}** ({ku.get('category', 'concept')}, `{prole}`): "
+                f"{_extract_statement_from_dict(ku)} | Preconditions: {cond} | Anchors: {anc}"
+            )
 
     conflicts = (audit_report or {}).get("cross_section_conflicts") or []
     uncertainties = notes_doc.get("uncertainty") or []
@@ -1062,7 +1480,7 @@ def render_markdown(notes_doc: dict[str, Any], audit_report: dict[str, Any] | No
 
 
 def run_self_test() -> int:
-    # 1. Schema-adaptive outline: Markdown + exact char spans + SHA-256
+    # 1. Multi-format outline: Markdown, nested JSON, JATS XML with exact char spans & 12-char SHA-256
     md_doc = (
         "# Abstract\n"
         "On BenchmarkX (41 samples), our model reports 92.4% accuracy with loss 2.35.\n\n"
@@ -1079,7 +1497,6 @@ def run_self_test() -> int:
         assert out_md["canonical_text"][cs:ce] == info["text"], f"Span mismatch on {aid}"
         assert len(info["sha256"]) == 12 and info["sha256"] == sha256_prefix(info["text"], 12)
 
-    # 1b. Schema-adaptive outline: nested JSON & JATS XML
     json_sample = {
         "sections": [
             {"title": "1. Intro", "paragraphs": ["Large Language Model (LLM) agents need grounding."]},
@@ -1099,39 +1516,77 @@ def run_self_test() -> int:
     assert out_xml["section_count"] == 2 and out_xml["anchor_count"] == 2
     assert any(a.get("native_para_id") == "p1" for a in out_xml["anchors"].values())
 
-    # 2. Dynamic requested_fields scoping + not_reported honesty
-    subset_notes = {
-        "case_id": "t-subset",
+    # 2. Direct auditing of a CUSTOM result.json schema (non-default top-level keys) + contract pass
+    custom_case = {
+        "case_id": "custom-r10-v4",
+        "output_contract": {
+            "type": "object",
+            "required": ["case_id", "status", "sections", "fields", "findings"],
+        },
+    }
+    custom_result = {
+        "case_id": "custom-r10-v4",
         "status": "completed",
-        "paper_card": {
-            "quantitative_findings": {
-                "value": "89.1% accuracy on 41 samples with loss 2.35",
+        "sections": [
+            {
+                "id": "S2",
+                "title": "2. Results",
+                "points": [
+                    {
+                        "claim": "Test accuracy reached 89.1% across 41 samples at T=503 K.",
+                        "anchor": "P1-S2-Para1",
+                        "quote": "actual test accuracy reached 89.1% with loss 2.35",
+                        "provenance_role": "author_work",
+                    }
+                ],
+            }
+        ],
+        "fields": {
+            "result": {
+                "value": "89.1% accuracy (loss 2.35) on 41 samples.",
                 "reporting_status": "reported",
-                "provenance_role": "author_work",
                 "anchors": ["P1-S2-Para1"],
-                "quote": "actual test accuracy reached 89.1% with loss 2.35",
             },
-            "limitations_and_failure_modes": {
-                "value": "Catalyst sintering degrades performance above 553 K.",
-                "reporting_status": "reported",
-                "provenance_role": "author_work",
-                "anchors": ["P1-S3-Para1"],
-                "quote": "Performance degrades above 553 K due to catalyst sintering.",
-            },
-            "reproducibility_artifacts": {
+            "reproducibility": {
                 "value": "not_reported",
                 "reporting_status": "not_reported",
                 "anchors": [],
             },
         },
-        "uncertainty": ["Abstract states 92.4% while Section 2 Table 2 states 89.1%."],
+        "findings": [
+            {
+                "term": "Thermal stability",
+                "statement": "Sintering degrades performance above 553 K.",
+                "preconditions": "T > 553 K",
+                "provenance_role": "author_work",
+                "anchors": ["P1-S3-Para1"],
+            }
+        ],
+        "uncertainty": ["Abstract reports 92.4% while Table 2 in Results reports 89.1%."],
     }
-    rep_subset = audit_notes(out_md, subset_notes, requested_fields=["result", "limitation", "reproducibility"])
-    assert rep_subset["passed"] and rep_subset["dynamic_scoping_active"], f"Subset scoping failed: {rep_subset}"
-    assert len(rep_subset["cross_section_conflicts"]) >= 1, "Expected cross-section conflict 92.4% vs 89.1%"
+    rep_custom = audit_notes(out_md, custom_result, case_doc=custom_case, requested_fields=["result", "reproducibility"])
+    assert rep_custom["passed"] and rep_custom["hard_error_count"] == 0, f"Custom result.json failed: {rep_custom}"
+    assert rep_custom["dynamic_scoping_active"] and len(rep_custom["cross_section_conflicts"]) >= 1
+    assert any(s.startswith("sections:sections") for s in rep_custom["detected_structure"])
 
-    # 3. Adversarial digit-transposition detection (41 vs 14 and 2.35 vs 2.53)
-    transposed_notes = {
+    # 3. Direct auditing of Markdown notes (valid + digit transposition CRITICAL_REVIEW + fabricated anchor HARD_ERROR)
+    good_md_notes = (
+        "---\ncase_id: custom-r10-v4\nstatus: completed\n---\n\n"
+        "# Structured Paper Notes\n\n"
+        "## Section Summaries\n"
+        "- [author_work] Achieved 89.1% accuracy across 41 samples (`P1-S2-Para1`: \"actual test accuracy reached 89.1% with loss 2.35\")\n"
+        "- [author_work] Over 14 days we observed 89.1% accuracy across 41 samples (`P1-S2-Para1`)\n\n"
+        "## Uncertainty\n"
+        "- Abstract reports 92.4% while Results Table 2 reports 89.1%.\n"
+    )
+    rep_md_ok = audit_notes(out_md, good_md_notes)
+    assert rep_md_ok["passed"] and rep_md_ok["input_mode"] == "markdown", f"Markdown audit should pass: {rep_md_ok}"
+    # Benign paraphrase ("14 days") triggers CRITICAL_REVIEW (rc=0) rather than blocking!
+    assert rep_md_ok["critical_review_count"] >= 1, f"Expected CRITICAL_REVIEW for 14 vs 41: {rep_md_ok}"
+    assert ("14", "41") in {(x["note_value"], x["source_value"]) for x in rep_md_ok["digit_transpositions"]}
+
+    # 4. CRITICAL_REVIEW digit-transposition alerting (41 vs 14, 2.35 vs 2.53) WITHOUT hard-blocking!
+    tp_notes = {
         "case_id": "t-transpose",
         "status": "completed",
         "paper_card": {
@@ -1142,21 +1597,43 @@ def run_self_test() -> int:
                 "anchors": ["P1-S2-Para1"],
                 "quote": "In Table 2 (41 samples, T=503 K), actual test accuracy reached 89.1% with loss 2.35.",
             },
-            "limitations_and_failure_modes": {
-                "value": "Sintering above 553 K.",
-                "reporting_status": "reported",
-                "provenance_role": "author_work",
-                "anchors": ["P1-S3-Para1"],
-                "quote": "Performance degrades above 553 K",
-            },
         },
     }
-    rep_tp = audit_notes(out_md, transposed_notes, requested_fields=["result", "limitation"])
-    assert not rep_tp["passed"], "Expected digit transposition to fail audit"
+    rep_tp = audit_notes(out_md, tp_notes, requested_fields=["result"])
+    assert rep_tp["passed"] and rep_tp["hard_error_count"] == 0, f"Digit transposition must be CRITICAL_REVIEW (rc=0), not HARD_ERROR: {rep_tp}"
     tp_pairs = {(x["note_value"], x["source_value"]) for x in rep_tp["digit_transpositions"]}
     assert ("14", "41") in tp_pairs and ("2.53", "2.35") in tp_pairs, f"Expected (14,41) & (2.53,2.35), got {tp_pairs}"
+    assert any("cross_section_numeric_conflict" in x for x in rep_tp["critical_review"]), "Expected undisclosed cross-section conflict alert"
 
-    # 4. Condition-preserving dedup-knowledge & provenance_role check
+    # 5. HARD_ERROR on fabricated/broken anchor AND fabricated quote (<35% overlap) AND case_id mismatch
+    bad_notes = {
+        "case_id": "wrong-id",
+        "status": "completed",
+        "section_summaries": [
+            {
+                "section_id": "S2",
+                "key_points": [
+                    {
+                        "statement": "Fabricated anchor claim.",
+                        "anchor_id": "P9-S99-Para9",
+                        "quote": "completely nonexistent",
+                    },
+                    {
+                        "statement": "Fabricated quote claim.",
+                        "anchor_id": "P1-S2-Para1",
+                        "quote": "quantum superconducting graphene battery voltage reached zero",
+                    },
+                ],
+            }
+        ],
+    }
+    rep_bad = audit_notes(out_md, bad_notes, case_doc=custom_case)
+    assert not rep_bad["passed"] and rep_bad["hard_error_count"] >= 3, f"Expected >=3 HARD_ERRORs, got {rep_bad}"
+    assert any("P9-S99-Para9" in e for e in rep_bad["hard_errors"])
+    assert any("fabricated quote" in e for e in rep_bad["hard_errors"])
+    assert any("case_id" in e for e in rep_bad["hard_errors"])
+
+    # 6. Condition-preserving dedup-knowledge (adaptive on atomic_knowledge too)
     ku_draft = {
         "case_id": "t-dedup",
         "knowledge_units": [
@@ -1193,40 +1670,40 @@ def run_self_test() -> int:
         ],
     }
     deduped = dedup_knowledge(ku_draft)
-    assert len(deduped["knowledge_units"]) == 2, f"Expected 2 condition-distinct units, got {len(deduped['knowledge_units'])}"
+    assert len(deduped["knowledge_units"]) == 2
     assert len(deduped["dedup_merges"]) == 1 and len(deduped["distinct_condition_variants"]) == 1
 
-    md_out = render_markdown(subset_notes, rep_subset)
+    md_out = render_markdown(custom_result, rep_custom)
     assert "## Paper Card" in md_out and "Cross-section conflict" in md_out
-    print("notes_engine.py V3 self-test PASSED (outline MD/JSON/XML+spans+sha256, requested_fields, digit-transposition 41/14 & 2.35/2.53, cross-section conflict, condition-preserving dedup, not_reported)")
+    print("notes_engine.py V4 self-test PASSED (outline MD/JSON/XML, direct custom result.json & Markdown audit, 2-tier HARD_ERROR vs CRITICAL_REVIEW digit-transposition/conflict, requested_fields, condition-preserving dedup)")
     return 0
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="Structured paper notes engine V3 (Reading-10).")
+    ap = argparse.ArgumentParser(description="Structured paper notes engine V4 (Reading-10).")
     sub = ap.add_subparsers(dest="cmd")
 
     p_out = sub.add_parser("outline", help="Extract schema-adaptive section skeleton, char spans & SHA-256 anchors")
     p_out.add_argument("--input", required=True, help="Input paper path (.md, .txt, .json, .xml/.nxml, .pdf)")
     p_out.add_argument("--out", required=True, help="Output anchors.json path")
 
-    p_dd = sub.add_parser("dedup-knowledge", help="Cluster synonym knowledge units while preserving distinct conditions")
+    p_dd = sub.add_parser("dedup-knowledge", help="Optional: cluster synonym knowledge units (>10 cards) preserving distinct conditions")
     p_dd.add_argument("--notes", required=True, help="Input notes JSON path")
     p_dd.add_argument("--out", required=True, help="Output deduplicated notes JSON path")
 
-    p_au = sub.add_parser("audit-notes", help="Audit grounding, digit transposition, cross-section conflicts & requested_fields")
+    p_au = sub.add_parser("audit-notes", help="Direct-on-output audit of result.json, structured_notes.md, or draft JSON")
     p_au.add_argument("--anchors", required=True, help="Path to anchors.json from outline")
-    p_au.add_argument("--notes", required=True, help="Path to structured notes / result JSON")
-    p_au.add_argument("--case", help="Optional path to /input/case.json (auto-reads requested_fields & output_contract)")
+    p_au.add_argument("--notes", required=True, help="Path to /app/output/result.json, /app/output/structured_notes.md, or draft JSON")
+    p_au.add_argument("--case", help="Optional path to /input/case.json (checks case_id, output_contract & requested_fields)")
     p_au.add_argument(
         "--requested-fields",
         nargs="+",
         help="Optional dynamic field scope (comma- or space-separated, e.g. result,limitation)",
     )
-    p_au.add_argument("--out-md", help="Optional path to render searchable structured_notes.md")
+    p_au.add_argument("--out-md", help="Optional path to render searchable structured_notes.md (for JSON input)")
     p_au.add_argument("--report", help="Optional path to write audit_report.json")
 
-    ap.add_argument("--self-test", action="store_true", help="Run built-in adversarial unit self-test")
+    ap.add_argument("--self-test", action="store_true", help="Run built-in V4 self-test")
     args = ap.parse_args()
 
     if args.self_test:
@@ -1248,8 +1725,9 @@ def main() -> int:
         res = dedup_knowledge(notes)
         Path(args.out).parent.mkdir(parents=True, exist_ok=True)
         Path(args.out).write_text(json.dumps(res, ensure_ascii=False, indent=2), encoding="utf-8")
+        unit_cnt = next((len(res[k]) for k in KNOWLEDGE_CONTAINER_KEYS if isinstance(res.get(k), list)), 0)
         print(
-            f"Deduplicated to {len(res['knowledge_units'])} units "
+            f"Deduplicated to {unit_cnt} units "
             f"({len(res['dedup_merges'])} merges, {len(res['distinct_condition_variants'])} condition-distinct variants, "
             f"{len(res['contradictions'])} contradictions, {len(res['quality_warnings'])} quality warnings)."
         )
@@ -1257,16 +1735,17 @@ def main() -> int:
 
     if args.cmd == "audit-notes":
         anch = json.loads(Path(args.anchors).read_text(encoding="utf-8-sig"))
-        notes = json.loads(Path(args.notes).read_text(encoding="utf-8-sig"))
+        notes_path = Path(args.notes)
         case_doc = (
             json.loads(Path(args.case).read_text(encoding="utf-8-sig"))
             if args.case and Path(args.case).exists()
             else None
         )
-        rep = audit_notes(anch, notes, case_doc, requested_fields=args.requested_fields)
-        if args.out_md:
+        rep = audit_notes(anch, notes_path, case_doc, requested_fields=args.requested_fields)
+        if args.out_md and rep["input_mode"] == "json":
+            notes_obj = json.loads(notes_path.read_text(encoding="utf-8-sig"))
             Path(args.out_md).parent.mkdir(parents=True, exist_ok=True)
-            Path(args.out_md).write_text(render_markdown(notes, rep), encoding="utf-8")
+            Path(args.out_md).write_text(render_markdown(notes_obj, rep), encoding="utf-8")
         txt = json.dumps(rep, ensure_ascii=False, indent=2)
         if args.report:
             Path(args.report).parent.mkdir(parents=True, exist_ok=True)

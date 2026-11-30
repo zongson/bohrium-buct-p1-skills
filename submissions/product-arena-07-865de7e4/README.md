@@ -1,16 +1,21 @@
-# Writing-13: `writing-latex-compiler` (V3)
+# Writing-13: `writing-latex-compiler` (V4)
 
-学术 LaTeX 写作、跨文件静态预检、根因日志诊断与隔离多遍 SHA-256 收敛编译 Skill（面向 Harbor 评测与科研日常 LaTeX 工程维护）。
+双模式学术 LaTeX 出版级写作、自动主文件发现、期刊模板容错静态审计、容器韧性排错与隔离多遍 SHA-256 收敛编译 Skill（面向 Harbor 评测与科研日常 LaTeX 写作/维护）。
 
-## 核心能力与开源方法综合
+## 核心能力与 V4 升级亮点
 
-综合参考 `James-Yu/LaTeX-Workshop`（文件栈 `.log`/`.blg` 解析与魔术注释优先级）、`WGUNDERWOOD/tex-fmt`、`chktex` 及 `bahayonghang/academic-writing-skills`（多文件溯源与视觉预览门禁），并在 V3 中强化为单脚本零依赖闭环：
+综合参考 `James-Yu/LaTeX-Workshop`（文件栈 `.log`/`.blg` 解析与魔术注释优先级）、`WGUNDERWOOD/tex-fmt`、`chktex` 及 `bahayonghang/academic-writing-skills`（多文件溯源与视觉预览门禁），在 V4 中重构为**写作 + 编译双模式**零第三方依赖工程闭环：
 
-1. **环境与字体精准探测 (`probe`)**：检测 `latexmk` / `xelatex` / `pdflatex` / `lualatex` / `bibtex` / `biber` / `chktex` / `pdftoppm` / `gs` / `fc-list` 的实际路径与版本，识别可用中文字体，并按 `% !TEX program` > `xeCJK`/`ctex`/`fontspec` > CJK 正文的权威优先级推荐引擎。
-2. **跨子文件深度静态审计 (`static-audit`)**：递归展开 `\input`/`\include`/`\subfile`，带精确 `file:line` 拦截宏包加载顺序与互斥冲突（`cleveref` 晚于 `hyperref`、`float` 早于 `hyperref`、`xeCJK`/`ctex` 禁用 `inputenc`、冲突重复 `\usepackage`）、环境失配、重复 `\label`、未解析 `\ref`/`\cite`、缺失 `\includegraphics`、`tabular`/`tabularx` 列数溢出以及数学定界符失衡（`$`、`\[...\]`、`\left`/`\right`）。
-3. **隔离式子目录安全构建与真实 SHA-256 收敛 (`build`)**：复制完整工程根目录至隔离临时目录（不污染 `/input`），支持 `chapters/main.tex` 等子目录入口并通过 `TEXINPUTS`/`BIBINPUTS` 保持相对路径解析；强制 `--timeout` 截止时间，基于 `.aux`/`.bbl`/`.toc`/`.lof`/`.lot`/`.out` 的 SHA-256 哈希稳定性与 `.log` rerun 信号执行真实多遍收敛；输出源码/PDF SHA-256、页数并调用 `pdftoppm -r 150 -png` 渲染视觉巡检图。
-4. **根因 vs 级联错误分离 (`parse-log`)**：区分首个真实 `root_cause` 与后续 `cascade` 症状，静默无害 BibLaTeX 可选配置噪音，按溢出 pt 降序报告 `Overfull \hbox`、未定义引用与缺字告警。
-5. **契约自动化验收 (`verify_contract.py`)**：递归校验 `/app/output/result.json` 的 `case_id` 精确类型/值及 `output_contract` 字段结构。
+1. **双模式覆盖（Mode A 从零出版级写作 + Mode B 已有工程排错编译）**：
+   - `SKILL.md` 与 `references/latex_diagnostics_and_recipes.md` 内置出版级写作手册：抗溢出三线表（`booktabs` + `tabularx` / `\resizebox`）、规范数学与单位（`amsmath` + `siunitx`）、容器安全中英导言区（`ctexart` / `xeCJK` 禁 `inputenc`）及交叉引用/参考文献卫生。
+2. **自动主 `.tex` 发现（`--tex` 全程可选）**：
+   - `probe`、`static-audit`、`build` 均支持仅传 `--project-root` 自动定位含 `\documentclass` + `\begin{document}` 的主文件（优先 `main.tex`/`paper.tex`/`manuscript.tex`，自动排除纯 `\input` 章节片段与 `subfiles` 子文件），单文件与子目录工程无缝通用。
+3. **容器字体/宏包韧性与自动修复提示 (`auto_fix_hints` & `suggested_cjk_font_replacement`)**：
+   - 遇 XeLaTeX/fontspec 缺失中文字体时，自动查询 `fc-list :lang=zh` 并在 JSON 报告中给出推荐已安装字体与 `\setCJKmainfont{...}` 替换代码；遇宽表溢出自动报告 `max_overfull_pt` 与精确溢出源码行号（`overfull_locations[]`），且即使含告警仍完整保留 `.pdf`、`.log` 与 PNG 预览图。
+4. **期刊模板容错静态审计 (`static-audit`)**：
+   - 严格区分阻塞性 `error`（环境失配、`cleveref` 早于 `hyperref`、`xeCJK`+`inputenc`、缺图、`tabular` 列溢出、数学定界符失衡、重复 `\label`）与非阻塞 `warning`，兼容 `IEEEtran`、`acmart`、`llncs`、`revtex4-2`、`ctexart`、自定义 `\newcolumntype`、表内嵌套数学环境与内联 `\bibitem`。
+5. **隔离多遍 SHA-256 收敛编译 + 契约验收 (`build` & `verify_contract.py`)**：
+   - 在隔离临时目录安全构建（`-no-shell-escape`），基于 `.aux`/`.bbl`/`.toc`/`.out` 的 SHA-256 哈希稳定完成多遍收敛并渲染 PNG 预览，交付前通过 `verify_contract.py` 递归校验 `/app/output/result.json`。
 
 ## 环境与依赖
 
@@ -19,11 +24,11 @@
 
 ## 目录结构
 
-- `SKILL.md`：Agent 执行入口规范与端到端 SOP
-- `scripts/latex_build_and_audit.py`：核心 CLI（`probe` / `static-audit` / `parse-log` / `build` / `--self-test`）
+- `SKILL.md`：双模式 Agent 执行入口规范、出版级写作手册与端到端 SOP
+- `scripts/latex_build_and_audit.py`：核心 CLI（自动主文件发现 + `probe` / `static-audit` / `parse-log` / `build` / `--self-test`）
 - `scripts/verify_contract.py`：Harbor `output_contract` 递归校验器
-- `references/field_checklist.md`：边界现场核对卡（子目录主文件、aux 收敛、视觉与语义检查）
-- `references/latex_diagnostics_and_recipes.md`：宏包顺序黄金法则、日志根因表与编译配方
+- `references/field_checklist.md`：边界现场核对卡
+- `references/latex_diagnostics_and_recipes.md`：出版级写作配方、宏包顺序黄金法则与根因/级联日志对照表
 - `examples/minimal_example.md`：合成最小调用示例（示例 — 非正式评测答案）
 
 ## 快速自检

@@ -1,54 +1,63 @@
-# CARS Blueprint, Taxonomy Matrix, Boundary Schema & 7-Gate Checks (`writing-intro-related-work`)
+# Three-Table Backbone, Direct-on-Output Aliases & 2-Tier Audit Spec (`writing-intro-related-work` v4.0)
 
-## 1. Four-Move CARS Evidence Chain
-1. **Move 1 — Technical Background (立得住)**: Open directly with the concrete scientific bottleneck, physical/computational constraints, and verified literature lineage — zero hollow clichés.
-2. **Move 2 — Taxonomy-Grouped Related Work (分得清)**: Cluster prior studies along 2–4 explicit comparative axes (Problem Formulation / Method Paradigm / Dataset & Evaluation). Split any group exceeding 5 papers along an orthogonal sub-axis (STORM `ExpandNode` principle). Synthesize trade-offs and limitations within each paragraph (*"Whereas paradigm A achieves ..., it assumes ..., leaving ... unresolved"*); never emit ≥3 consecutive chronological per-paper sentences.
-3. **Move 3 — Deductive Research Gap with Explicit Boundary (说得实)**: Derive every gap from ≥1 verified limitation or conflict in the corpus (`gap_to_evidence`), distinguish cited facts from author synthesis, and attach an explicit applicability `boundary`. Never claim *"no prior work exists"* without proof.
-4. **Move 4 — Verifiable Contributions with Explicit Boundary (对得上)**: 3–4 crisp bullets, each mapped 1-to-1 to concrete manuscript anchors (`Section`, `Eq.`, `Table`, `Fig.`, `Exp`) from author materials AND bounded by an explicit `boundary` stating scope limits.
+## 1. The Three-Table Evidence Backbone (High-Gain Structure)
 
-## 2. Traceability Schema (`evidence_traceability.json`)
+Every Introduction & Related Work deliverable should anchor its narrative in three crisp, mutually traceable tables:
 
-```json
-{
-  "taxonomy_groups": [
-    {
-      "group_id": "G1",
-      "axis": "Method Paradigm",
-      "label": "Classical Force-Field Surrogates",
-      "citations": ["chen2022"],
-      "shared_strength": "Linear O(N) scaling across >1,000 atoms.",
-      "shared_limitation": "Omits electronic polarization at charged interfaces."
-    }
-  ],
-  "gap_to_evidence": [
-    {
-      "gap_id": "GAP1",
-      "statement": "Existing potentials trade off O(N) scaling against explicit constant-potential electronic polarization.",
-      "limitation_citations": ["chen2022", "wang2023"],
-      "basis_type": "shared_limitation",
-      "boundary": "Scoped to aqueous metal-electrolyte interfaces at 300 K under 0-1.5 V SHE."
-    }
-  ],
-  "contributions": [
-    {
-      "contrib_id": "C1",
-      "statement": "We formulate a charge-equilibrated equivariant potential validated on 600-atom slabs.",
-      "addresses_gap": "GAP1",
-      "author_evidence_anchors": ["Section 3.1", "Table 1", "Fig. 2"],
-      "boundary": "Validated on non-reactive double-layer capacitances; reactive electron transfer is out of scope."
-    }
-  ]
-}
-```
+### Table 1: Multi-Dimensional Related Work Comparison Matrix
+| Theme/Axis | Representative Works | Core Assumption | Strength | Concrete Limitation |
+|---|---|---|---|---|
+| e.g., Classical Force Fields | `[@chen2022]` | Fixed atomic point charges | O(N) scaling across >1,000 atoms | Omits interfacial electronic polarization under applied potential |
+| e.g., Direct Ab Initio DFT | `[@wang2023]` | Explicit Kohn-Sham electron density | Sub-meV electronic polarization accuracy | Prohibitive O(N^3) scaling restricts cells to <200 atoms |
+| e.g., Equivariant MLIPs | `[@zhao2024]` | Short-range local environments | Near-DFT accuracy at linear cost | Benchmarks omit explicit constant-potential control |
 
-> Note: `intro_rw_auditor.py` accepts `gap_to_evidence` (preferred) as well as legacy `research_gaps`, and enforces non-empty `boundary` on EVERY gap and EVERY contribution.
+### Table 2: Evidence-Derived Research Gap Table
+| Gap ID | Derived From Cited Limitations | Applicability Boundary | Why Unresolved |
+|---|---|---|---|
+| GAP1 | `[@chen2022; @wang2023; @zhao2024]` | Aqueous metal-electrolyte interfaces at 300 K under 0–1.5 V SHE | Classical models miss polarization, DFT cannot scale to >500-atom double layers, and existing MLIPs lack constant-potential coupling |
 
-## 3. Automated 7-Gate Blacklists & Failure Rules
+### Table 3: 1-to-1 Contribution-to-Manuscript Anchor Matrix
+| Contribution | Concrete Claim | Manuscript Section/Method/Table/Fig | Scope Boundary |
+|---|---|---|---|
+| C1 | Formulate a charge-equilibrated equivariant potential for >500-atom electrified slabs | Section 3.1, Eq. (4), Table 1, Fig. 2 | Validated on non-reactive Pt(111)/water double-layer capacitance; reactive electron transfer is out of scope |
 
-- **Gate 1 — Banned EN Clichés**: `"With the rapid development"`, `"In recent years, ... has attracted/gained/received"`, `"plays a crucial/pivotal/vital/important role"`, `"has witnessed rapid"`, `"has become a hot topic"`.
-- **Gate 1 — Banned ZH Clichés**: `"随着……快速发展/迅猛发展/蓬勃发展"`, `"近年来，……受到了广泛关注/引起了广泛关注/成为研究热点"`, `"在当今社会"`, `"扮演着至关重要的角色"`.
-- **Gate 2 — Chronological Laundry List**: ≥3 consecutive sentences beginning with `"In 20XX,"`, `"Author (20XX) proposed/introduced..."`, `"20XX年，……提出"`, or `"作者等（20XX）提出"` without comparative synthesis cues.
-- **Gate 3 — Citation Registry Whitelist**: Every `[n]`, `\cite{...}`, `[@key]`, and `(Author, Year)` / `Author et al. (Year)` must resolve against `corpus_matrix.json`.
-- **Gate 4 & 5 — Mandatory `boundary` & Anchors**: Hard `ERROR` on orphan gaps, missing gap `boundary`, unanchored contributions, missing contribution `boundary`, or unverified `"no prior work exists"`.
-- **Gate 6 — Unfinished Markers**: Hard `ERROR` on `TODO`, `TBD`, `XXX`, `FIXME`, `[insert`, `待补充`, `待完善`.
-- **Gate 7 — Contract Check + Fail-Closed**: Any hard error deletes stale `--final-out` and writes diagnostic `<final-out>.review.md` only (exit code `1`).
+---
+
+## 2. Four-Move CARS Narrative Flow (Synced with the 3 Tables)
+
+1. **Move 1 — Technical Framing**: Open directly with the domain bottleneck and quantitative constraints (avoid generic clichés like *"With the rapid development..."* / *"随着……快速发展"*).
+2. **Move 2 — Comparative Related Work**: Organize prose by the axes in **Table 1** (2–4 axes; sub-split any bucket >5 papers along an orthogonal dimension). Synthesize trade-offs within every paragraph (*"Whereas paradigm A ..., paradigm B ..."*).
+3. **Move 3 — Deductive Research Gap**: Derive each gap in **Table 2** from ≥1 cited limitation/conflict in `citation_registry`, separating cited facts from author synthesis and stating explicit applicability boundaries.
+4. **Move 4 — Verifiable Contributions**: List 3–4 crisp bullets mirroring **Table 3**, each bound 1-to-1 to concrete anchors in author materials (`Section`, `Eq.`, `Table`, `Fig.`, `Exp`) plus an explicit `Scope Boundary`.
+
+---
+
+## 3. Direct-on-Output Key Aliases (`result.json` or Optional `evidence_traceability.json`)
+
+`intro_rw_auditor.py audit` reads traceability tables directly from `--result /app/output/result.json` (at top-level OR nested under `traceability` / `evidence_traceability`), or from `--traceability` when provided:
+
+| Concept | Accepted List/Field Aliases |
+|---|---|
+| Related Work Groups | `taxonomy_groups`, `related_work_matrix`, `comparison_matrix`, `themes`, `taxonomy`, `related_work_themes` |
+| Group Citations | `citations`, `representative_works`, `works`, `papers`, `sources`, `refs` |
+| Research Gaps | `gap_to_evidence`, `research_gaps`, `gaps`, `identified_gaps`, `gap_matrix`, `gap_table` |
+| Gap Supporting Citations | `limitation_citations`, `evidence_citations`, `supporting_citations`, `cited_limitations`, `derived_from`, `citations`, `sources`, `refs` |
+| Contributions | `contributions`, `contribution_matrix`, `contribution_to_evidence`, `contribution_anchors`, `core_contributions`, `contribution_table` |
+| Contribution Anchors | `author_evidence_anchors`, `manuscript_anchors`, `anchors`, `evidence_anchors`, `manuscript_evidence`, `sections`, `manuscript_anchor` (list or comma/semicolon string) |
+| Explicit Boundary | `boundary`, `scope_boundary`, `applicability_scope`, `applicability_boundary`, `scope_limit`, `limitations_boundary` |
+
+---
+
+## 4. Strict 2-Tier Audit Rules (`HARD_ERROR` vs `ADVISORY_WARN`)
+
+- **`HARD_ERROR` (blocks clean pass, exit code `1`, writes `.review.md` only & deletes stale `--final-out`)**:
+  - **Gate 3**: Any `[n]`, `\cite{...}`, `[@key]`, or `(Author, Year)` / `Author (Year)` not registered in `corpus_matrix.json`.
+  - **Gate 4**: Empty gap list, gap with 0 verified citations, or gap citing unregistered source(s).
+  - **Gate 5**: Empty contribution list or contribution missing concrete non-placeholder manuscript anchors.
+  - **Gate 6**: Unfinished markers (`TODO`, `TBD`, `XXX`, `FIXME`, `[insert`, `待补充`, `待完善`, `[引用待补]`).
+  - **Gate 7**: Harbor `output_contract` or `case_id` mismatch.
+- **`ADVISORY_WARN` (reported prominently for refinement; NEVER blocks pass or deletes `--final-out`, exit code `0`)**:
+  - **Gate 1**: EN/ZH cliché opener hint.
+  - **Gate 2**: ≥3 consecutive chronological/paper-led sentences hint.
+  - **Gate 4/5**: Missing explicit `boundary` wording hint; overclaim phrasing hint (`no prior work exists`, `universally outperforms`, etc.).
+  - **Gate 6**: Fewer than 2 taxonomy groups, or bucket >5 papers sub-split suggestion.

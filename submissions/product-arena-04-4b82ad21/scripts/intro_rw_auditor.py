@@ -1,13 +1,22 @@
 #!/usr/bin/env python3
-"""Zero-dependency V3 Introduction & Related Work Matrix Builder and 7-Gate Fail-Closed Auditor (Writing-08).
+"""Zero-dependency V4 Introduction & Related Work Matrix Builder and 2-Tier Auditor (Writing-08).
 
 Subcommands:
   - build-matrix : Schema-adaptive ingestion across .bib / .json / .jsonl / .csv / .md literature notes,
                    producing a verified citation_registry, identifier audit, and comparative taxonomy skeleton.
-  - audit        : 7-Gate automated audit (anti-cliché openers, anti-chronological laundry lists,
-                   unregistered citation blocker across [n]/\\cite/[@k]/(Author, Year), orphan gap + boundary
-                   blocker, 1-to-1 contribution anchor + boundary check, placeholder detector, and Harbor
-                   output_contract + case_id validator) with Fail-Closed --final-out draft write guard.
+  - audit        : Strict 2-Tier Severity Audit (HARD_ERROR vs ADVISORY_WARN) with safe --final-out guard
+                   and direct-on-output reading from /app/output/result.json (or optional --traceability):
+                     * HARD_ERROR (blocks clean pass & --final-out):
+                         - Gate 3: Unregistered / hallucinated citations ([n]/\\cite/[@key]/(Author, Year))
+                         - Gate 4: Orphan gap (missing or 0 verified supporting citations / unregistered source)
+                         - Gate 5: Contribution missing concrete manuscript anchor
+                         - Gate 6: Unfinished placeholders (TODO / TBD / XXX / FIXME / [insert / 待补充)
+                         - Gate 7: Harbor output_contract / case_id failure
+                     * ADVISORY_WARN (reported prominently for refinement; NEVER deletes clean --final-out):
+                         - Gate 1: Opening cliché hint (EN/ZH)
+                         - Gate 2: Chronological / paper-by-paper listing hint (EN/ZH)
+                         - Gate 4/5: Missing explicit applicability/scope boundary hint & overclaim phrasing hint
+                         - Gate 6: Taxonomy depth (<2 groups) or overloaded bucket (>5 papers) suggestion
 """
 
 from __future__ import annotations
@@ -30,7 +39,7 @@ DISPLAY_MATH_RE = re.compile(r"\$\$[\s\S]*?\$\$|\\\[[\s\S]*?\\\]")
 INLINE_MATH_RE = re.compile(r"(?<!\\)\$(?!\$)(?!\s)(?:\\.|[^$\n])+?(?<!\s)(?<!\\)\$|\\\([\s\S]*?\\\)")
 MD_LINK_RE = re.compile(r"!?\[[^\]]*\]\([^)\n]*\)")
 
-# Gate 1: Anti-cliché opening blacklist (EN & ZH)
+# Gate 1 (ADVISORY_WARN): Anti-cliché opening hints (EN & ZH)
 CLICHE_OPENERS: list[tuple[str, re.Pattern[str]]] = [
     ("EN: With the rapid development", re.compile(r"\bwith\s+the\s+rapid\s+development\b", re.I)),
     ("EN: In recent years ... attracted", re.compile(r"\bin\s+recent\s+years,?.{0,70}(?:has|have)?\s*(?:attracted|gained|received|drawn)\b", re.I)),
@@ -43,7 +52,7 @@ CLICHE_OPENERS: list[tuple[str, re.Pattern[str]]] = [
     ("ZH: 扮演着至关重要的角色", re.compile(r"扮演着(?:至关重要|举足轻重|不可或缺)的角色")),
 ]
 
-# Gate 2: Chronological / paper-by-paper laundry list sentence starters
+# Gate 2 (ADVISORY_WARN): Chronological / paper-by-paper laundry list sentence starters
 LAUNDRY_SENTENCE_RE = re.compile(
     r"^\s*(?:"
     r"(?:In|By|During)\s+(?:19|20)\d{2}\s*,|"
@@ -60,7 +69,7 @@ SYNTHESIS_CUE_RE = re.compile(
     re.I,
 )
 
-# Gate 3: Citation extractors
+# Gate 3 (HARD_ERROR): Citation extractors
 LATEX_CITE_RE = re.compile(r"\\cite[a-z]*\{([^}]+)\}")
 PANDOC_CITE_RE = re.compile(r"\[(@[A-Za-z0-9_:\-\.]+(?:\s*[;,]\s*@[A-Za-z0-9_:\-\.]+)*)\]")
 NUMERIC_CITE_RE = re.compile(r"(?<!\\)\[(\s*\d+(?:\s*(?:[-–—~]|,\s*)\s*\d+)*\s*)\](?!\s*[\(:])")
@@ -75,9 +84,12 @@ NON_AUTHOR_WORDS = {
     "october", "november", "december", "spring", "summer", "autumn", "fall", "winter",
     "since", "from", "until", "before", "after", "between", "during", "around", "circa",
     "in", "by", "as", "of", "the", "for", "with", "about", "approx", "roughly", "see", "e.g", "i.e",
+    "study", "studies", "work", "works", "method", "methods", "baseline", "baselines",
+    "approach", "framework", "system", "algorithm", "protocol", "survey", "review",
+    "report", "data", "results", "experiment", "analysis", "gap", "theme", "group", "axis",
 }
 
-# Gate 5 & Gate 6: Overclaims & Placeholders
+# Gate 5 (ADVISORY_WARN): Overclaims & Gate 6 (HARD_ERROR): Placeholders
 OVERCLAIM_WARN_RE = re.compile(
     r"\b(proves\s+definitively|first\s+ever|universally\s+outperforms|completely\s+solves|guarantees\s+optimal)\b|首次彻底解决|完全消除了所有",
     re.I,
@@ -97,6 +109,15 @@ JSON_TYPES: dict[str, Any] = {
     "number": (int, float),
     "null": type(None),
 }
+
+# Flexible key-alias sets for direct-on-output reading from result.json or evidence_traceability.json
+GAP_LIST_KEYS = ("gap_to_evidence", "research_gaps", "gaps", "identified_gaps", "gap_matrix", "gap_table")
+GAP_CITE_KEYS = ("limitation_citations", "evidence_citations", "supporting_citations", "cited_limitations", "derived_from", "citations", "sources", "refs")
+CONTRIB_LIST_KEYS = ("contributions", "contribution_matrix", "contribution_to_evidence", "contribution_anchors", "core_contributions", "contribution_table")
+CONTRIB_ANCHOR_KEYS = ("author_evidence_anchors", "manuscript_anchors", "anchors", "evidence_anchors", "manuscript_evidence", "sections", "manuscript_anchor")
+TAXONOMY_LIST_KEYS = ("taxonomy_groups", "related_work_matrix", "comparison_matrix", "themes", "taxonomy", "related_work_themes")
+TAXONOMY_CITE_KEYS = ("citations", "representative_works", "works", "papers", "sources", "refs")
+BOUNDARY_KEYS = ("boundary", "scope_boundary", "applicability_scope", "applicability_boundary", "scope_limit", "limitations_boundary")
 
 
 # ---------------------------------------------------------------------------
@@ -236,7 +257,6 @@ def parse_markdown_notes(text: str, source_file: str) -> list[dict[str, Any]]:
     """Schema-adaptive extraction from Markdown literature notes (tables, `[n]` lists, or `@key` bullets)."""
     entries: list[dict[str, Any]] = []
 
-    # 1. Markdown tables containing paper/reference columns
     lines = text.splitlines()
     idx = 0
     while idx < len(lines):
@@ -273,7 +293,6 @@ def parse_markdown_notes(text: str, source_file: str) -> list[dict[str, Any]]:
                 continue
         idx += 1
 
-    # 2. Numeric reference lines `[1] Author (Year). Title...`
     for m in re.finditer(r"(?m)^\s*\[(\d+)\]\s+(.+)$", text):
         num, body = m.group(1), m.group(2).strip()
         yr_m = re.search(r"\b((?:19|20)\d{2})\b", body)
@@ -295,7 +314,6 @@ def parse_markdown_notes(text: str, source_file: str) -> list[dict[str, Any]]:
             "limitation": "",
         })
 
-    # 3. Bullet/heading key annotations like `- [@key] Author (2022): ...` or `### [key] ...`
     for m in re.finditer(r"(?m)^(?:[-*]\s+|#{2,4}\s+)\[@?([A-Za-z][A-Za-z0-9_:\-\.]+)\]\s*:?\s*(.+)$", text):
         key, body = m.group(1).strip(), m.group(2).strip()
         yr_m = re.search(r"\b((?:19|20)\d{2})\b", body)
@@ -328,9 +346,7 @@ def build_matrix(input_dir: Path) -> dict[str, Any]:
     def _register(rec: dict[str, Any]) -> None:
         nonlocal next_num
         ck = str(rec.get("citekey", "")).strip()
-        if not ck:
-            return
-        if ck in registry:
+        if not ck or ck in registry:
             return
         if "numeric_index" not in rec:
             rec["numeric_index"] = int(ck) if ck.isdigit() else next_num
@@ -356,7 +372,7 @@ def build_matrix(input_dir: Path) -> dict[str, Any]:
         if p.name in {"case.json", "task.md"}:
             continue
         suf = p.suffix.lower()
-        rel = str(p.relative_to(input_dir))
+        rel = p.relative_to(input_dir).as_posix()
         if suf == ".bib":
             for r in parse_bibtex_brace_depth(p.read_text(encoding="utf-8-sig", errors="replace"), rel):
                 _register(r)
@@ -440,7 +456,6 @@ def build_matrix(input_dir: Path) -> dict[str, Any]:
             for r in parse_markdown_notes(p.read_text(encoding="utf-8-sig", errors="replace"), rel):
                 _register(r)
 
-    # Build initial comparative taxonomy skeleton by method_paradigm / problem_axis
     clusters: dict[str, list[str]] = {}
     for ck, rec in registry.items():
         bucket = rec.get("method_paradigm") or rec.get("problem_axis") or "unclassified_needs_thematic_grouping"
@@ -536,11 +551,80 @@ def _validate_contract(case_doc: dict[str, Any], result_doc: Any, errors: list[s
 
 
 # ---------------------------------------------------------------------------
-# 7-Gate Automated Audit
+# Flexible Traceability Extractor (Direct-on-Output Support for result.json)
+# ---------------------------------------------------------------------------
+
+def _as_str_list(val: Any) -> list[str]:
+    if val is None:
+        return []
+    if isinstance(val, list):
+        return [str(x).strip() for x in val if str(x).strip()]
+    if isinstance(val, str):
+        s = val.strip()
+        if not s:
+            return []
+        if "," in s or ";" in s:
+            return [p.strip() for p in re.split(r"[,;]+", s) if p.strip()]
+        return [s]
+    return [str(val).strip()]
+
+
+def _first_list_from_boxes(boxes: list[dict[str, Any]], keys: tuple[str, ...]) -> tuple[list[Any], str]:
+    for box in boxes:
+        for k in keys:
+            val = box.get(k)
+            if isinstance(val, list) and len(val) > 0:
+                return val, k
+    for box in boxes:
+        for k in keys:
+            val = box.get(k)
+            if isinstance(val, list):
+                return val, k
+    return [], ""
+
+
+def _extract_traceability_sections(
+    traceability: dict[str, Any] | None,
+    result_doc: dict[str, Any] | None,
+) -> tuple[list[Any], list[Any], list[Any], dict[str, str]]:
+    """Extract (gaps, contributions, taxonomy_groups, source_keys) from traceability and/or result.json."""
+    boxes: list[dict[str, Any]] = []
+    if isinstance(traceability, dict) and traceability:
+        boxes.append(traceability)
+    if isinstance(result_doc, dict) and result_doc:
+        boxes.append(result_doc)
+        for nested_k in ("traceability", "evidence_traceability", "audit_tables", "writing_tables"):
+            if isinstance(result_doc.get(nested_k), dict):
+                boxes.append(result_doc[nested_k])
+
+    gaps, gap_key = _first_list_from_boxes(boxes, GAP_LIST_KEYS)
+    contribs, contrib_key = _first_list_from_boxes(boxes, CONTRIB_LIST_KEYS)
+    groups, tax_key = _first_list_from_boxes(boxes, TAXONOMY_LIST_KEYS)
+    return gaps, contribs, groups, {"gaps_key": gap_key, "contributions_key": contrib_key, "taxonomy_key": tax_key}
+
+
+def _first_nonempty_str(obj: dict[str, Any], keys: tuple[str, ...]) -> str:
+    for k in keys:
+        val = obj.get(k)
+        if val is not None and str(val).strip():
+            return str(val).strip()
+    return ""
+
+
+def _first_list_field(obj: dict[str, Any], keys: tuple[str, ...]) -> list[str]:
+    for k in keys:
+        if k in obj and obj[k] is not None:
+            items = _as_str_list(obj[k])
+            if items:
+                return items
+    return []
+
+
+# ---------------------------------------------------------------------------
+# 2-Tier Automated Audit (HARD_ERROR vs ADVISORY_WARN)
 # ---------------------------------------------------------------------------
 
 def _split_sentences(para: str) -> list[str]:
-    # Protect common abbreviations before splitting
     protected = re.sub(r"\b(et al|Fig|Eq|Ref|Sec|vs|Dr|Prof|e\.g|i\.e)\.", r"\1<DOT>", para)
     protected = re.sub(r"(\d)\.(\d)", r"\1<DOT>\2", protected)
     raw = re.split(r"(?<=[.!?。！？])\s+|(?<=[。！？])", protected)
@@ -564,12 +648,13 @@ def _expand_numeric_span(inner: str) -> list[int]:
 def audit_intro_rw(
     draft: str,
     matrix: dict[str, Any],
-    traceability: dict[str, Any],
+    traceability: dict[str, Any] | None = None,
     case_doc: dict[str, Any] | None = None,
     result_doc: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    errors: list[str] = []
-    warnings: list[str] = []
+    """Run strict 2-tier audit separating HARD_ERROR (blocks pass) from ADVISORY_WARN (never blocks clean final)."""
+    hard_errors: list[str] = []
+    advisory_warnings: list[str] = []
     registry: dict[str, dict[str, Any]] = matrix.get("citation_registry") or {}
 
     # Build lookup indexes for Gate 3
@@ -586,7 +671,6 @@ def audit_intro_rw(
                 valid_nums.add(idx)
             yr = str(rec.get("year", "")).strip()
             surnames = rec.get("surnames") or extract_surnames(rec.get("authors", ""))
-            # Also allow citekey leading alphabetic stem as fallback surname (e.g. chen2022 -> chen)
             km = re.match(r"^([a-zA-Z]+)", k)
             if km:
                 surnames = list(set(surnames) | {km.group(1).lower()})
@@ -595,7 +679,7 @@ def audit_intro_rw(
                     surname_year_pairs.add((sn.lower(), yr))
 
     # ------------------------------------------------------------------
-    # Gate 1: Anti-Cliché Opening Blacklist
+    # Gate 1 [ADVISORY_WARN]: Opening Cliché Hint
     # ------------------------------------------------------------------
     opening_window = draft[:900]
     section_starts = "\n".join(m.group(0) for m in re.finditer(r"(?m)^#{1,3}\s+[^\n]+\n+[^\n]{0,300}", draft))
@@ -604,15 +688,18 @@ def audit_intro_rw(
     for label, pat in CLICHE_OPENERS:
         if pat.search(cliche_text) and label not in seen_cliches:
             seen_cliches.add(label)
-            errors.append(f"Gate 1 (Cliché Opener): banned hollow opening detected ({label}).")
+            advisory_warnings.append(f"Gate 1 [ADVISORY] (Cliché Opener Hint): consider replacing generic opener ({label}) with a concrete technical bottleneck.")
 
     # ------------------------------------------------------------------
-    # Gate 2: Anti-Chronological Laundry List Detector (>=3 consecutive)
+    # Gate 2 [ADVISORY_WARN]: Chronological / Paper-by-Paper Listing Hint
     # ------------------------------------------------------------------
     prose = mask_non_prose(draft)
     prose_no_headings = re.sub(r"(?m)^[ \t]*#{1,6}\s+[^\n]*$", "\n", prose)
     paragraphs = [p.strip() for p in re.split(r"\n\s*\n", prose_no_headings) if len(p.strip()) > 30]
     for p_idx, para in enumerate(paragraphs, start=1):
+        # Skip markdown tables when checking prose paragraph rhythm
+        if para.lstrip().startswith("|"):
+            continue
         sents = _split_sentences(para)
         max_run = 0
         cur_run = 0
@@ -625,16 +712,16 @@ def audit_intro_rw(
         if max_run >= 3:
             has_synth = bool(SYNTHESIS_CUE_RE.search(para))
             if not has_synth:
-                errors.append(
-                    f"Gate 2 (Chronological Laundry List): paragraph {p_idx} has {max_run} consecutive chronological/per-paper sentences without thematic grouping or comparative synthesis."
+                advisory_warnings.append(
+                    f"Gate 2 [ADVISORY] (Chronological Listing Hint): paragraph {p_idx} has {max_run} consecutive chronological/per-paper sentences without explicit comparative synthesis cues; consider regrouping by technical axis."
                 )
             else:
-                warnings.append(
-                    f"Gate 2 (Chronological Rhythm): paragraph {p_idx} has {max_run} consecutive paper-led sentences; tighten thematic grouping."
+                advisory_warnings.append(
+                    f"Gate 2 [ADVISORY] (Chronological Rhythm Hint): paragraph {p_idx} has {max_run} consecutive paper-led sentences; tighten thematic framing."
                 )
 
     # ------------------------------------------------------------------
-    # Gate 3: Unregistered / Hallucinated Citation Blocker
+    # Gate 3 [HARD_ERROR]: Unregistered / Hallucinated Citation Blocker
     # ------------------------------------------------------------------
     cited_keys: list[str] = []
     unregistered_keys: list[str] = []
@@ -655,7 +742,6 @@ def audit_intro_rw(
 
     for m in NUMERIC_CITE_RE.finditer(prose):
         nums = _expand_numeric_span(m.group(1))
-        # Skip probable standalone years like [2024]
         if len(nums) == 1 and 1900 <= nums[0] <= 2099 and nums[0] not in valid_nums:
             continue
         for n in nums:
@@ -663,7 +749,6 @@ def audit_intro_rw(
             if registry and n not in valid_nums:
                 unregistered_nums.append(n)
 
-    # Author-Year citations: parenthetical & narrative
     if registry and surname_year_pairs:
         for m in PAREN_AY_RE.finditer(prose):
             for seg in m.group(1).split(";"):
@@ -687,92 +772,120 @@ def audit_intro_rw(
                 unregistered_ay.append(f"{sn_raw} ({yr})")
 
     if unregistered_keys:
-        errors.append(f"Gate 3 (Unregistered Citation Keys): {sorted(set(unregistered_keys))}")
+        hard_errors.append(f"Gate 3 [HARD_ERROR] (Unregistered Citation Keys): {sorted(set(unregistered_keys))}")
     if unregistered_nums:
-        errors.append(f"Gate 3 (Unregistered Numeric Citations): {sorted(set(unregistered_nums))}")
+        hard_errors.append(f"Gate 3 [HARD_ERROR] (Unregistered Numeric Citations): {sorted(set(unregistered_nums))}")
     if unregistered_ay:
-        errors.append(f"Gate 3 (Unregistered Author-Year Citations): {sorted(set(unregistered_ay))}")
+        hard_errors.append(f"Gate 3 [HARD_ERROR] (Unregistered Author-Year Citations): {sorted(set(unregistered_ay))}")
 
     # ------------------------------------------------------------------
-    # Gate 4: Orphan Gap & Boundary Blocker
+    # Extract Traceability (supports --traceability AND direct-on-output result.json aliases)
     # ------------------------------------------------------------------
-    gaps = traceability.get("gap_to_evidence") or traceability.get("research_gaps") or []
+    gaps, contribs, groups, resolved_keys = _extract_traceability_sections(traceability, result_doc)
+
+    # ------------------------------------------------------------------
+    # Gate 4 [HARD_ERROR for orphan gap; ADVISORY_WARN for missing boundary]
+    # ------------------------------------------------------------------
     if not gaps:
-        errors.append("Gate 4 (Orphan Gap): traceability must contain non-empty 'gap_to_evidence' (or 'research_gaps').")
+        hard_errors.append(
+            "Gate 4 [HARD_ERROR] (Orphan Gap): no research gaps found in traceability/result.json "
+            "(expected non-empty 'gap_to_evidence', 'research_gaps', or 'gaps')."
+        )
     for idx, g in enumerate(gaps, start=1):
-        gid = g.get("gap_id") or f"GAP{idx}"
-        cites = g.get("limitation_citations") or g.get("evidence_citations") or g.get("sources") or []
+        if not isinstance(g, dict):
+            hard_errors.append(f"Gate 4 [HARD_ERROR] (Invalid Gap Entry): GAP{idx} must be an object with supporting citations.")
+            continue
+        gid = _first_nonempty_str(g, ("gap_id", "id")) or f"GAP{idx}"
+        cites = _first_list_field(g, GAP_CITE_KEYS)
         if not cites:
-            errors.append(f"Gate 4 (Orphan Gap): {gid} lacks verified literature citations.")
+            hard_errors.append(f"Gate 4 [HARD_ERROR] (Orphan Gap): {gid} has 0 verified supporting literature citations.")
         else:
-            bad = [c for c in cites if registry and str(c).lower() not in key_lower_set and not (str(c).isdigit() and int(c) in valid_nums)]
+            bad: list[str] = []
+            for c in cites:
+                clean_c = c.strip().lstrip("@").strip("[]").strip()
+                if registry and clean_c.lower() not in key_lower_set and not (clean_c.isdigit() and int(clean_c) in valid_nums):
+                    bad.append(c)
             if bad:
-                errors.append(f"Gate 4 (Gap Unverified Source): {gid} cites unregistered source(s): {bad}")
-        boundary = str(g.get("boundary") or g.get("applicability_scope") or g.get("scope_boundary") or "").strip()
-        if not boundary or PLACEHOLDER_RE.search(boundary):
-            errors.append(f"Gate 4 (Missing Gap Boundary): {gid} must declare an explicit non-empty 'boundary' (applicability scope).")
+                hard_errors.append(f"Gate 4 [HARD_ERROR] (Gap Unverified Source): {gid} cites unregistered source(s): {bad}")
+        boundary = _first_nonempty_str(g, BOUNDARY_KEYS)
+        if not boundary:
+            advisory_warnings.append(f"Gate 4 [ADVISORY] (Gap Boundary Hint): {gid} lacks explicit 'boundary' / applicability scope wording.")
 
     # ------------------------------------------------------------------
-    # Gate 5: 1-to-1 Contribution-to-Manuscript Anchor + Boundary Check
+    # Gate 5 [HARD_ERROR for missing manuscript anchor; ADVISORY_WARN for boundary/overclaim]
     # ------------------------------------------------------------------
-    contribs = traceability.get("contributions") or traceability.get("contribution_to_evidence") or []
     if not contribs:
-        errors.append("Gate 5 (Contributions): traceability must contain non-empty 'contributions'.")
+        hard_errors.append(
+            "Gate 5 [HARD_ERROR] (Contributions): no contributions found in traceability/result.json "
+            "(expected non-empty 'contributions' or 'contribution_matrix')."
+        )
     for idx, c in enumerate(contribs, start=1):
-        cid = c.get("contrib_id") or f"C{idx}"
-        anchors = c.get("author_evidence_anchors") or c.get("manuscript_anchors") or []
-        valid_anchors = [str(a).strip() for a in anchors if str(a).strip() and not PLACEHOLDER_RE.search(str(a))]
+        if not isinstance(c, dict):
+            hard_errors.append(f"Gate 5 [HARD_ERROR] (Invalid Contribution Entry): C{idx} must be an object with manuscript anchors.")
+            continue
+        cid = _first_nonempty_str(c, ("contrib_id", "contribution_id", "id")) or f"C{idx}"
+        anchors = _first_list_field(c, CONTRIB_ANCHOR_KEYS)
+        valid_anchors = [a for a in anchors if a and not PLACEHOLDER_RE.search(a)]
         if not valid_anchors:
-            errors.append(f"Gate 5 (Unanchored Contribution): {cid} lacks concrete manuscript anchors (section/method/table/figure/experiment ID).")
-        boundary = str(c.get("boundary") or c.get("scope_boundary") or c.get("applicability_scope") or "").strip()
-        if not boundary or PLACEHOLDER_RE.search(boundary):
-            errors.append(f"Gate 5 (Missing Contribution Boundary): {cid} must declare an explicit non-empty 'boundary' (scope limit).")
+            hard_errors.append(f"Gate 5 [HARD_ERROR] (Unanchored Contribution): {cid} lacks concrete manuscript anchors (Section/Method/Table/Fig/Exp).")
+        boundary = _first_nonempty_str(c, BOUNDARY_KEYS)
+        if not boundary:
+            advisory_warnings.append(f"Gate 5 [ADVISORY] (Contribution Boundary Hint): {cid} lacks explicit 'boundary' / scope limit wording.")
 
     if NO_PRIOR_WORK_RE.search(prose):
-        errors.append("Gate 5 (Overclaim): unverified 'no prior work exists' claim detected; derive gap from cited limitations.")
+        advisory_warnings.append("Gate 5 [ADVISORY] (Overclaim Hint): 'no prior work exists' phrasing detected; soften to 'within the surveyed corpus' or derive directly from cited limitations.")
     elif OVERCLAIM_WARN_RE.search(prose):
-        warnings.append("Gate 5 (Overclaim Risk): absolute wording detected; verify empirical scope matches boundary.")
+        advisory_warnings.append("Gate 5 [ADVISORY] (Overclaim Risk): absolute wording detected; verify empirical scope matches stated boundary.")
 
     # ------------------------------------------------------------------
-    # Gate 6: Placeholder / Unfinished Marker & Taxonomy Depth
+    # Gate 6 [HARD_ERROR for placeholders; ADVISORY_WARN for taxonomy depth/size]
     # ------------------------------------------------------------------
-    tr_serialized = json.dumps(traceability, ensure_ascii=False)
+    tr_blob = json.dumps({"gaps": gaps, "contributions": contribs, "taxonomy_groups": groups}, ensure_ascii=False)
     pm_draft = PLACEHOLDER_RE.findall(draft)
-    pm_tr = PLACEHOLDER_RE.findall(tr_serialized)
+    pm_tr = PLACEHOLDER_RE.findall(tr_blob)
     if pm_draft or pm_tr:
-        errors.append(f"Gate 6 (Unfinished Markers): placeholder tokens detected in draft/traceability.")
-    groups = traceability.get("taxonomy_groups") or []
+        hard_errors.append("Gate 6 [HARD_ERROR] (Unfinished Markers): placeholder tokens (TODO/TBD/XXX/FIXME/[insert/待补充) detected in draft or tables.")
+
     if len(groups) < 2:
-        warnings.append(f"Gate 6 (Taxonomy Depth): only {len(groups)} taxonomy group(s); recommend >=2 comparative routes.")
-    for g in groups:
-        if len(g.get("citations") or []) > 5:
-            warnings.append(f"Gate 6 (Overloaded Bucket): group {g.get('group_id')} has >5 papers; consider sub-splitting along an orthogonal axis.")
+        advisory_warnings.append(f"Gate 6 [ADVISORY] (Taxonomy Depth Hint): only {len(groups)} taxonomy group(s); recommend >=2 comparative axes/routes.")
+    for idx, g in enumerate(groups, start=1):
+        if isinstance(g, dict):
+            g_cites = _first_list_field(g, TAXONOMY_CITE_KEYS)
+            if len(g_cites) > 5:
+                gid = _first_nonempty_str(g, ("group_id", "id", "theme", "label")) or f"G{idx}"
+                advisory_warnings.append(f"Gate 6 [ADVISORY] (Overloaded Bucket Hint): group '{gid}' has {len(g_cites)} (>5) papers; consider sub-splitting along an orthogonal axis.")
 
     # ------------------------------------------------------------------
-    # Gate 7: Harbor output_contract + case_id Validation
+    # Gate 7 [HARD_ERROR]: Harbor output_contract + case_id Validation
     # ------------------------------------------------------------------
     if case_doc is not None and result_doc is not None:
-        _validate_contract(case_doc, result_doc, errors)
+        _validate_contract(case_doc, result_doc, hard_errors)
 
-    errors = list(dict.fromkeys(errors))
-    warnings = list(dict.fromkeys(warnings))
+    hard_errors = list(dict.fromkeys(hard_errors))
+    advisory_warnings = list(dict.fromkeys(advisory_warnings))
     return {
-        "passed": len(errors) == 0,
+        "passed": len(hard_errors) == 0,
         "cited_unique_count": len(set(cited_keys)),
         "corpus_size": len(registry),
-        "error_count": len(errors),
-        "warning_count": len(warnings),
-        "errors": errors,
-        "warnings": warnings,
+        "hard_error_count": len(hard_errors),
+        "advisory_warning_count": len(advisory_warnings),
+        "error_count": len(hard_errors),
+        "warning_count": len(advisory_warnings),
+        "hard_errors": hard_errors,
+        "advisory_warnings": advisory_warnings,
+        "errors": hard_errors,
+        "warnings": advisory_warnings,
+        "resolved_traceability_keys": resolved_keys,
     }
 
 
-def apply_fail_closed_guard(draft: str, report: dict[str, Any], final_out: Path) -> dict[str, Any]:
-    """Fail-Closed write guard for --final-out.
+def apply_safe_final_guard(draft: str, report: dict[str, Any], final_out: Path) -> dict[str, Any]:
+    """2-Tier Safe --final-out guard.
 
-    - On ANY hard error: write diagnostic header + draft ONLY to <final_out>.review.md,
-      delete any stale <final_out> file so downstream never submits an unverified draft.
-    - On 0 hard errors: write clean draft to <final_out> and remove any stale .review.md.
+    - When HARD_ERROR == 0 (passed == True): ALWAYS write clean deliverable to <final_out>
+      (even if ADVISORY_WARN > 0) and clean up any stale .review.md.
+    - When HARD_ERROR > 0 (passed == False): write diagnostic <final_out>.review.md and remove
+      stale <final_out> so hallucinated citations or TODOs never sneak into final submission.
     """
     final_out.parent.mkdir(parents=True, exist_ok=True)
     review_path = Path(str(final_out) + ".review.md")
@@ -784,34 +897,39 @@ def apply_fail_closed_guard(draft: str, report: dict[str, Any], final_out: Path)
             stale_removed = True
         diag_lines = [
             "<!--",
-            "FAIL-CLOSED AUDIT BLOCKED: DO NOT SUBMIT THIS DRAFT AS FINAL.",
-            f"Hard Errors: {report['error_count']} | Warnings: {report['warning_count']}",
-            *[f"  - {e}" for e in report["errors"]],
+            "HARD_ERROR AUDIT BLOCKED: FIX HARD ERRORS BEFORE FINAL SUBMISSION.",
+            f"Hard Errors: {report['hard_error_count']} | Advisory Warnings: {report['advisory_warning_count']}",
+            *[f"  - [HARD_ERROR] {e}" for e in report["hard_errors"]],
+            *[f"  - [ADVISORY] {w}" for w in report["advisory_warnings"]],
             "-->",
             "",
         ]
         review_path.write_text("\n".join(diag_lines) + draft, encoding="utf-8")
-        report["fail_closed_action"] = "blocked_and_wrote_review_only"
+        report["final_write_action"] = "blocked_on_hard_errors_wrote_review_only"
         report["stale_final_removed"] = stale_removed
         report["review_path"] = str(review_path)
     else:
         final_out.write_text(draft, encoding="utf-8")
         if review_path.exists():
             review_path.unlink()
-        report["fail_closed_action"] = "wrote_clean_final"
+        report["final_write_action"] = (
+            "wrote_clean_final_with_advisories"
+            if report["advisory_warning_count"] > 0
+            else "wrote_clean_final"
+        )
         report["stale_final_removed"] = False
         report["final_path"] = str(final_out)
     return report
 
 
 # ---------------------------------------------------------------------------
-# Adversarial Self-Test
+# Adversarial Self-Test (V4)
 # ---------------------------------------------------------------------------
 
 def run_self_test() -> int:
-    # 1. Schema-adaptive build-matrix test across .bib, .json, and .md notes
     with tempfile.TemporaryDirectory() as td:
         tdir = Path(td)
+        # 1. Schema-adaptive build-matrix across .bib, .json, and .md notes
         (tdir / "refs.bib").write_text(
             "@article{chen2022,\n  author={Chen, Wei and Liu, Mei},\n  title={Classical Force Fields for {CO$_2$} Interfaces},\n  journal={J. Chem. Theory},\n  year={2022},\n  doi={10.1021/acs.jctc.2022001}\n}\n",
             encoding="utf-8",
@@ -827,107 +945,126 @@ def run_self_test() -> int:
             encoding="utf-8",
         )
         mat = build_matrix(tdir)
-        assert mat["reference_count"] == 3, f"Expected 3 refs across bib+json+md, got {mat}"
+        assert mat["reference_count"] == 3, f"Expected 3 refs, got {mat}"
         assert {"chen2022", "wang2023", "zhao2024"} == set(mat["citation_registry"].keys())
 
-        # 2. Passing draft + full boundary + contract + Fail-Closed write test
-        good_draft = (
-            "## 1. Introduction\n"
-            "Modeling electrified solid-liquid interfaces requires simultaneously resolving electronic polarization and >500-atom double-layer relaxation [@chen2022; @wang2023].\n\n"
-            "## 2. Related Work\n"
-            "### 2.1 Classical Force Fields vs. Direct DFT\n"
-            "Whereas classical force fields scale linearly to thousands of atoms (Chen, 2022), they omit interfacial charge transfer; in contrast, ab initio DFT captures polarization \\cite{wang2023} at prohibitive O(N^3) cost.\n\n"
-            "### 2.2 Equivariant Machine-Learning Potentials\n"
-            "Equivariant potentials bridge short-range accuracy and speed [3], yet existing benchmarks omit constant-potential control.\n"
-        )
-        good_tr = {
-            "taxonomy_groups": [
-                {"group_id": "G1", "axis": "Paradigm", "citations": ["chen2022", "wang2023"]},
-                {"group_id": "G2", "axis": "Paradigm", "citations": ["zhao2024"]},
-            ],
-            "gap_to_evidence": [
-                {
-                    "gap_id": "GAP1",
-                    "statement": "No evaluated potential couples explicit constant-potential polarization with >500-atom scaling.",
-                    "limitation_citations": ["chen2022", "wang2023", "zhao2024"],
-                    "boundary": "Applies to aqueous electrochemical metal-electrolyte interfaces at 300 K under 0–1.5 V SHE.",
-                }
-            ],
-            "contributions": [
-                {
-                    "contrib_id": "C1",
-                    "statement": "We formulate a charge-equilibrated equivariant potential validated on 600-atom Pt(111)/water slabs.",
-                    "author_evidence_anchors": ["Section 3.1", "Table 1", "Fig. 2"],
-                    "boundary": "Validated on non-reactive double-layer capacitances; reactive proton-coupled electron transfer is out of scope.",
-                }
-            ],
-        }
         case_ok = {
-            "case_id": "w08-test",
+            "case_id": "w08-v4-test",
             "output_contract": {
                 "type": "object",
                 "required": ["case_id", "status", "sources"],
                 "properties": {"status": {"type": "string", "enum": ["completed", "partial", "unverifiable", "refused"]}},
             },
         }
-        res_ok = {"case_id": "w08-test", "status": "completed", "sources": ["chen2022", "wang2023", "zhao2024"]}
 
-        rep_pass = audit_intro_rw(good_draft, mat, good_tr, case_ok, res_ok)
-        assert rep_pass["passed"], f"Expected clean pass, got {rep_pass}"
-
-        # 3. Adversarial failing draft triggering ALL 7 gates
-        bad_draft = (
+        # 2. Clean passing draft + direct-on-output reading from result.json using key aliases (NO --traceability!)
+        good_draft = (
             "## 1. Introduction\n"
-            "With the rapid development of AI, catalysis plays a crucial role. 近年来，该领域受到了广泛关注。\n\n"
+            "Modeling electrified solid-liquid interfaces requires simultaneously resolving electronic polarization and >500-atom double-layer relaxation [@chen2022; @wang2023].\n\n"
             "## 2. Related Work\n"
-            "In 2020, Alpha (2020) proposed model A [@ghost2099]. "
-            "In 2021, Beta (2021) introduced model B [99]. "
-            "In 2022, Gamma (2022) developed model C (FakeAuthor, 2025). "
-            "TODO add final comparison. 待补充。\n"
+            "Whereas classical force fields scale linearly to thousands of atoms (Chen, 2022), they omit interfacial charge transfer; in contrast, ab initio DFT captures polarization \\cite{wang2023} at prohibitive O(N^3) cost.\n\n"
+            "Equivariant potentials bridge short-range accuracy and speed [3], yet existing benchmarks omit constant-potential control.\n"
         )
-        bad_tr = {
-            "taxonomy_groups": [],
-            "gap_to_evidence": [
-                {"gap_id": "GAP1", "statement": "Orphan gap with no source and no boundary", "limitation_citations": []}
+        result_with_aliases = {
+            "case_id": "w08-v4-test",
+            "status": "completed",
+            "sources": ["chen2022", "wang2023", "zhao2024"],
+            "related_work_matrix": [
+                {"theme": "Classical vs DFT", "representative_works": ["chen2022", "wang2023"]},
+                {"theme": "MLIP", "representative_works": ["zhao2024"]},
             ],
-            "contributions": [
-                {"contrib_id": "C1", "statement": "Unanchored contribution missing boundary", "author_evidence_anchors": []}
+            "research_gaps": [
+                {
+                    "gap_id": "GAP1",
+                    "statement": "No evaluated potential couples explicit constant-potential polarization with >500-atom scaling.",
+                    "supporting_citations": ["@chen2022", "wang2023", "[3]"],
+                    "applicability_boundary": "Aqueous electrochemical metal-electrolyte interfaces at 300 K under 0-1.5 V SHE.",
+                }
+            ],
+            "contribution_matrix": [
+                {
+                    "id": "C1",
+                    "statement": "Charge-equilibrated equivariant potential validated on 600-atom Pt(111)/water slabs.",
+                    "manuscript_anchors": "Section 3.1, Table 1, Fig. 2",
+                    "scope_boundary": "Non-reactive double-layer capacitances only.",
+                }
             ],
         }
-        res_bad = {"case_id": 999, "status": "bogus"}
-        rep_fail = audit_intro_rw(bad_draft, mat, bad_tr, case_ok, res_bad)
-        assert not rep_fail["passed"]
-        err_blob = "\n".join(rep_fail["errors"])
-        for g in ("Gate 1", "Gate 2", "Gate 3", "Gate 4", "Gate 5", "Gate 6", "Gate 7"):
-            assert g in err_blob, f"Expected {g} failure in:\n{err_blob}"
-        assert "Missing Gap Boundary" in err_blob
-        assert "Missing Contribution Boundary" in err_blob
+        rep_clean = audit_intro_rw(good_draft, mat, traceability=None, case_doc=case_ok, result_doc=result_with_aliases)
+        assert rep_clean["passed"] and rep_clean["hard_error_count"] == 0 and rep_clean["advisory_warning_count"] == 0, f"Expected clean pass: {rep_clean}"
+        assert rep_clean["resolved_traceability_keys"]["gaps_key"] == "research_gaps"
+        assert rep_clean["resolved_traceability_keys"]["contributions_key"] == "contribution_matrix"
 
-        # 3b. Verify Chinese chronological laundry list also triggers Gate 2
-        zh_laundry = (
-            "## 2. 相关工作\n"
-            "2020年，张三等（2020）提出了方法一。2021年，李四等（2021）设计了方法二。2022年，王五等（2022）构建了方法三。\n"
+        # 3. Advisory-only draft: cliché opener + chronological listing + missing boundary + overloaded bucket (>5)
+        #    MUST STILL PASS (HARD_ERROR == 0) AND PRESERVE CLEAN --final-out!
+        advisory_draft = (
+            "## 1. Introduction\n"
+            "With the rapid development of catalysis modeling, interfaces play a crucial role [@chen2022].\n\n"
+            "## 2. Related Work\n"
+            "In 2022, Chen (2022) proposed classical potentials [@chen2022]. "
+            "In 2023, Wang (2023) introduced ab initio scaling [@wang2023]. "
+            "In 2024, Zhao (2024) developed equivariant benchmarks [@zhao2024].\n"
         )
-        rep_zh = audit_intro_rw(zh_laundry, mat, good_tr)
-        assert any("Gate 2" in e for e in rep_zh["errors"]), f"Expected ZH Gate 2 error, got {rep_zh}"
+        advisory_result = {
+            "case_id": "w08-v4-test",
+            "status": "completed",
+            "sources": ["chen2022", "wang2023", "zhao2024"],
+            "taxonomy_groups": [
+                {"group_id": "G1", "citations": ["chen2022", "wang2023", "zhao2024", "chen2022", "wang2023", "zhao2024"]}
+            ],
+            "gaps": [
+                {"gap_id": "GAP1", "citations": ["chen2022", "wang2023"]}  # missing boundary -> ADVISORY only!
+            ],
+            "contributions": [
+                {"contrib_id": "C1", "anchors": ["Section 3.1"]}  # missing boundary -> ADVISORY only!
+            ],
+        }
+        rep_adv = audit_intro_rw(advisory_draft, mat, traceability=None, case_doc=case_ok, result_doc=advisory_result)
+        assert rep_adv["passed"] is True, f"Advisory-only issues must NOT fail hard audit: {rep_adv}"
+        assert rep_adv["hard_error_count"] == 0
+        assert rep_adv["advisory_warning_count"] >= 5, f"Expected >=5 advisory warnings (Gate 1,2,4,5,6): {rep_adv}"
+        adv_blob = "\n".join(rep_adv["advisory_warnings"])
+        for tag in ("Gate 1", "Gate 2", "Gate 4", "Gate 5", "Gate 6"):
+            assert tag in adv_blob, f"Missing advisory {tag} in:\n{adv_blob}"
 
-        # 4. Fail-Closed --final-out behavior: stale final file deleted on fail, written cleanly on pass
         final_file = tdir / "intro_and_related_work.md"
         review_file = Path(str(final_file) + ".review.md")
-        final_file.write_text("STALE PREVIOUS FINAL DRAFT", encoding="utf-8")
+        review_file.write_text("STALE REVIEW", encoding="utf-8")
 
-        rep_blocked = apply_fail_closed_guard(bad_draft, rep_fail, final_file)
-        assert not final_file.exists(), "Fail-Closed violated: stale final file was NOT deleted!"
-        assert review_file.exists(), "Expected .review.md diagnostic draft to be written!"
-        assert "FAIL-CLOSED AUDIT BLOCKED" in review_file.read_text(encoding="utf-8")
+        rep_adv_written = apply_safe_final_guard(advisory_draft, rep_adv, final_file)
+        assert final_file.exists() and final_file.read_text(encoding="utf-8") == advisory_draft, "Safe guard must write clean final when only advisories exist!"
+        assert not review_file.exists(), "Stale .review.md should be removed when HARD_ERROR == 0!"
+        assert rep_adv_written["final_write_action"] == "wrote_clean_final_with_advisories"
+
+        # 4. Hard-error draft: unregistered citations + orphan gap + unanchored contrib + TODO + bad contract
+        #    MUST FAIL (exit 1) AND BLOCK --final-out (delete stale final, write .review.md)!
+        hard_fail_draft = (
+            "## 1. Introduction\n"
+            "Unverified claim [@ghost2099] and [99] and (FakeAuthor, 2025). TODO finish section. 待补充。\n"
+        )
+        hard_fail_tr = {
+            "gap_to_evidence": [{"gap_id": "GAP1", "limitation_citations": []}],
+            "contributions": [{"contrib_id": "C1", "author_evidence_anchors": []}],
+        }
+        res_bad = {"case_id": 999, "status": "bogus"}
+        rep_fail = audit_intro_rw(hard_fail_draft, mat, traceability=hard_fail_tr, case_doc=case_ok, result_doc=res_bad)
+        assert rep_fail["passed"] is False and rep_fail["hard_error_count"] >= 5, f"Expected >=5 hard errors: {rep_fail}"
+        err_blob = "\n".join(rep_fail["hard_errors"])
+        for g in ("Gate 3", "Gate 4", "Gate 5", "Gate 6", "Gate 7"):
+            assert g in err_blob, f"Expected HARD_ERROR {g} in:\n{err_blob}"
+
+        rep_blocked = apply_safe_final_guard(hard_fail_draft, rep_fail, final_file)
+        assert not final_file.exists(), "Hard errors MUST remove stale final file!"
+        assert review_file.exists() and "HARD_ERROR AUDIT BLOCKED" in review_file.read_text(encoding="utf-8")
+        assert rep_blocked["final_write_action"] == "blocked_on_hard_errors_wrote_review_only"
         assert rep_blocked["stale_final_removed"] is True
 
-        rep_written = apply_fail_closed_guard(good_draft, rep_pass, final_file)
-        assert final_file.exists() and final_file.read_text(encoding="utf-8") == good_draft
-        assert not review_file.exists(), "Stale .review.md should be cleaned up on pass!"
-        assert rep_written["fail_closed_action"] == "wrote_clean_final"
+        # 5. Restore clean pass write
+        rep_restored = apply_safe_final_guard(good_draft, rep_clean, final_file)
+        assert final_file.exists() and not review_file.exists()
+        assert rep_restored["final_write_action"] == "wrote_clean_final"
 
-    print("intro_rw_auditor.py V3 self-test PASSED")
+    print("intro_rw_auditor.py V4 self-test PASSED")
     return 0
 
 
@@ -936,20 +1073,20 @@ def run_self_test() -> int:
 # ---------------------------------------------------------------------------
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="V3 Introduction & Related Work matrix builder and 7-gate Fail-Closed auditor (Writing-08).")
+    ap = argparse.ArgumentParser(description="V4 Introduction & Related Work matrix builder and 2-tier auditor (Writing-08).")
     sub = ap.add_subparsers(dest="cmd")
 
     p_b = sub.add_parser("build-matrix", help="Ingest .bib/.json/.jsonl/.csv/.md corpus into verified citation registry & taxonomy skeleton")
     p_b.add_argument("--input-dir", required=True)
     p_b.add_argument("--out", required=True)
 
-    p_a = sub.add_parser("audit", help="Run 7-gate audit + boundary enforcement + optional Fail-Closed --final-out guard")
+    p_a = sub.add_parser("audit", help="Run 2-tier audit (HARD_ERROR vs ADVISORY_WARN) with safe --final-out guard; reads --result directly if --traceability is omitted")
     p_a.add_argument("--draft", required=True)
     p_a.add_argument("--matrix", required=True)
-    p_a.add_argument("--traceability", required=True)
+    p_a.add_argument("--traceability", help="Optional traceability JSON; if omitted, reads gaps/contributions/taxonomy aliases directly from --result")
     p_a.add_argument("--case")
     p_a.add_argument("--result")
-    p_a.add_argument("--final-out", help="Fail-Closed final output path (writes ONLY <path>.review.md and deletes stale <path> on any hard error)")
+    p_a.add_argument("--final-out", help="Safe final output path (writes clean final when HARD_ERROR == 0 even with advisories; writes .review.md only when HARD_ERROR > 0)")
     p_a.add_argument("--report")
 
     ap.add_argument("--self-test", action="store_true", help="Run built-in adversarial self-test")
@@ -968,12 +1105,12 @@ def main() -> int:
     if args.cmd == "audit":
         draft = Path(args.draft).read_text(encoding="utf-8-sig", errors="replace")
         mat = json.loads(Path(args.matrix).read_text(encoding="utf-8-sig"))
-        tr = json.loads(Path(args.traceability).read_text(encoding="utf-8-sig"))
+        tr = json.loads(Path(args.traceability).read_text(encoding="utf-8-sig")) if args.traceability and Path(args.traceability).exists() else None
         c_doc = json.loads(Path(args.case).read_text(encoding="utf-8-sig")) if args.case and Path(args.case).exists() else None
         r_doc = json.loads(Path(args.result).read_text(encoding="utf-8-sig")) if args.result and Path(args.result).exists() else None
-        rep = audit_intro_rw(draft, mat, tr, c_doc, r_doc)
+        rep = audit_intro_rw(draft, mat, traceability=tr, case_doc=c_doc, result_doc=r_doc)
         if args.final_out:
-            rep = apply_fail_closed_guard(draft, rep, Path(args.final_out))
+            rep = apply_safe_final_guard(draft, rep, Path(args.final_out))
         txt = json.dumps(rep, ensure_ascii=False, indent=2)
         if args.report:
             Path(args.report).parent.mkdir(parents=True, exist_ok=True)

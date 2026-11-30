@@ -1,14 +1,20 @@
 #!/usr/bin/env python3
-"""Zero-dependency academic literature translation pipeline (V3) for Reading-03.
+"""Zero-dependency academic literature translation pipeline (V4) for Reading-03.
 
-Synthesizes production patterns from PDFMathTranslate (~38k*) and funstory-ai/BabelDOC
-with deterministic scientific QA innovations:
-  - segment: schema-adaptive segmentation (Markdown/TXT/JSON/JATS XML/PDF) with stable
-             para_id, char offsets, and collision-free placeholders (MATH/CITE/URL/CODE/REF/NUM)
-  - glossary-init: acronym, multi-word term & chemical formula extraction with lock=true
-  - verify [--strict]: 1-to-1 bijection, exact Fraction SI unit equivalence vs hard mismatch,
-                       cross-group A/B numeric swap detection, glossary consistency across
-                       sections, negation polarity drift, hedge inflation, and exit code 0/1/2
+V4 Upgrades (1-Command Prep + Direct-on-Output Verify + Zero False-Positive Calibration):
+  - segment [--out-glossary <path>] [--existing-glossary <path>]: schema-adaptive segmentation
+    (Markdown/TXT/JSON/JATS XML/PDF) with stable para_id, char offsets, collision-free
+    placeholders (MATH/CITE/URL/CODE/REF/NUM), AND optional 1-command glossary template export.
+  - glossary-init: 100% backward-compatible standalone glossary extractor with lock=true.
+  - verify --target <path> [--strict] (alias --translated): directly accepts /app/output/result.json
+    (auto-detecting aligned_paragraphs / bilingual_pairs / translations / paragraphs / segments),
+    bilingual Markdown tables / side-by-side files, or plain-text translated documents.
+    Calibrated 2-tier severity:
+      * HARD_ERROR (rc=1): paragraph count/ID mismatch, empty/untranslated copy, true numeric
+        mismatch (5 mg -> 50 mg), cross-group A/B number swap, dropped LaTeX/citation/URL/code
+        placeholder, locked glossary term violation across sections.
+      * REVIEW_WARN (rc=0 default, rc=2 only under --strict): exact Fraction SI unit equivalence
+        (5 mg <-> 0.005 g, 25 °C <-> 298.15 K), subtle negation/hedging phrasing nuance, ref check.
 """
 
 from __future__ import annotations
@@ -18,6 +24,7 @@ import json
 import re
 import shutil
 import subprocess
+import tempfile
 import xml.etree.ElementTree as ET
 from collections import Counter
 from fractions import Fraction
@@ -67,6 +74,21 @@ GENERIC_FILLERS = {
     "model", "case", "method", "result", "results", "paper", "study", "data", "group", "value",
     "figure", "table", "section", "using", "based", "between", "through", "during", "after", "before",
 }
+
+BILINGUAL_ARRAY_KEYS = (
+    "aligned_paragraphs",
+    "bilingual_pairs",
+    "translations",
+    "paragraphs",
+    "segments",
+    "pairs",
+    "translated_paragraphs",
+    "items",
+    "blocks",
+)
+PARA_ID_KEYS = ("para_id", "id", "segment_id", "paragraph_id", "pid")
+TARGET_TEXT_KEYS = ("translated_text", "target_text", "target", "translation", "zh", "chinese", "cn", "output")
+SINGLE_TEXT_KEYS = ("translated_text", "full_translation", "translation", "target_text", "content")
 
 # Exact rational SI unit table: unit_norm -> (family, exact Fraction multiplier to base unit)
 SI_UNITS: dict[str, tuple[str, Fraction]] = {
@@ -214,13 +236,7 @@ def extract_quantities(text: str) -> list[dict[str, Any]]:
 
 
 def compare_quantity_to_targets(src_q: dict[str, Any], tgt_qs: list[dict[str, Any]]) -> str:
-    """Classify source quantity against target quantities.
-
-    Returns:
-      - 'exact': same Fraction value and same normalized unit
-      - 'unit_conversion_review': exact Fraction equivalence in same SI family with different unit
-      - 'mismatch': not found or numeric magnitude error
-    """
+    """Classify source quantity against target quantities: 'exact' | 'unit_conversion_review' | 'mismatch'."""
     for tq in tgt_qs:
         if tq["unit_key"] == src_q["unit_key"] and tq["value"] == src_q["value"]:
             return "exact"
@@ -276,7 +292,6 @@ def _extract_group_bindings(text: str) -> dict[str, dict[str, Any]]:
                 canon = f"GROUP:{mapped}"
             mentions.append((m.start(), m.end(), canon, m.group(0)))
 
-    # Deduplicate overlapping spans (keep earliest/longest)
     mentions.sort(key=lambda x: (x[0], -(x[1] - x[0])))
     filtered: list[tuple[int, int, str, str]] = []
     for item in mentions:
@@ -288,7 +303,6 @@ def _extract_group_bindings(text: str) -> dict[str, dict[str, Any]]:
     for idx, (st, en, canon, raw_grp) in enumerate(filtered):
         next_st = filtered[idx + 1][0] if idx + 1 < len(filtered) else len(norm)
         window = norm[en : min(next_st, en + 65)]
-        # Stop at hard sentence boundary
         cut = re.search(r"[。！？!?;\n]", window)
         if cut:
             window = window[: cut.start()]
@@ -321,18 +335,12 @@ def detect_cross_group_swaps(source_text: str, target_text: str) -> list[dict[st
         return []
 
     src_vals = {src_b[g]["base_value"] for g in common}
-    swapped_evidence = [
-        g for g in mismatched
-        if tgt_b[g]["base_value"] in src_vals
-    ]
+    swapped_evidence = [g for g in mismatched if tgt_b[g]["base_value"] in src_vals]
     if swapped_evidence:
-        summary = "; ".join(
-            f"{g}: src={src_b[g]['raw_val']} vs tgt={tgt_b[g]['raw_val']}"
-            for g in mismatched
-        )
+        summary = "; ".join(f"{g}: src={src_b[g]['raw_val']} vs tgt={tgt_b[g]['raw_val']}" for g in mismatched)
         return [
             {
-                "severity": "ERROR",
+                "severity": "HARD_ERROR",
                 "type": "cross_group_number_swap",
                 "detail": f"Cross-group numeric swap detected ({summary})",
             }
@@ -453,7 +461,7 @@ def segment_text(raw: str, source_name: str = "input", source_format: str = "mar
         warnings.append("Source contains (cid:N) garbled tokens; verify original PDF before translating.")
 
     return {
-        "schema_version": "reading-academic-translator/segments-v3",
+        "schema_version": "reading-academic-translator/segments-v4",
         "source_file": source_name,
         "source_format": source_format,
         "paragraph_count": len(paragraphs),
@@ -552,7 +560,7 @@ def segment_json_object(obj: Any, source_name: str = "input.json") -> dict[str, 
         offset += len(s) + 2
 
     return {
-        "schema_version": "reading-academic-translator/segments-v3",
+        "schema_version": "reading-academic-translator/segments-v4",
         "source_file": source_name,
         "source_format": "json",
         "paragraph_count": len(paragraphs),
@@ -568,7 +576,7 @@ def _strip_ns(tag: str) -> str:
 def segment_jats_xml(xml_str: str, source_name: str = "article.xml") -> dict[str, Any]:
     """Segment JATS XML academic articles preserving titles, abstracts, sections, and captions."""
     root = ET.fromstring(xml_str)
-    items: list[tuple[str, str, str, str]] = []  # (text, section, btype, anchor)
+    items: list[tuple[str, str, str, str]] = []
 
     def elem_text(el: ET.Element) -> str:
         return re.sub(r"\s+", " ", "".join(el.itertext())).strip()
@@ -633,7 +641,7 @@ def segment_jats_xml(xml_str: str, source_name: str = "article.xml") -> dict[str
         offset += len(s) + 2
 
     return {
-        "schema_version": "reading-academic-translator/segments-v3",
+        "schema_version": "reading-academic-translator/segments-v4",
         "source_file": source_name,
         "source_format": "jats_xml",
         "paragraph_count": len(paragraphs),
@@ -655,7 +663,7 @@ def segment_pdf_file(path: Path) -> dict[str, Any]:
         doc = fitz.open(str(path))
         if doc.is_encrypted and not doc.authenticate(""):
             return {
-                "schema_version": "reading-academic-translator/segments-v3",
+                "schema_version": "reading-academic-translator/segments-v4",
                 "source_file": path.name,
                 "source_format": "pdf",
                 "paragraph_count": 0,
@@ -682,7 +690,7 @@ def segment_pdf_file(path: Path) -> dict[str, Any]:
             if page_chars < 40:
                 warnings.append(f"Page {pno} has <40 native characters (possible scanned page); OCR or visual inspection required.")
         return {
-            "schema_version": "reading-academic-translator/segments-v3",
+            "schema_version": "reading-academic-translator/segments-v4",
             "source_file": path.name,
             "source_format": "pdf_pymupdf",
             "paragraph_count": len(paragraphs),
@@ -700,7 +708,7 @@ def segment_pdf_file(path: Path) -> dict[str, Any]:
         return res
 
     return {
-        "schema_version": "reading-academic-translator/segments-v3",
+        "schema_version": "reading-academic-translator/segments-v4",
         "source_file": path.name,
         "source_format": "pdf_unavailable",
         "paragraph_count": 0,
@@ -715,7 +723,7 @@ def segment_file(path: Path) -> dict[str, Any]:
     if suf == ".pdf":
         return segment_pdf_file(path)
     raw = path.read_text(encoding="utf-8-sig", errors="replace")
-    if suf == ".json" or (raw.lstrip().startswith(("{", "["))):
+    if suf == ".json" or raw.lstrip().startswith(("{", "[")):
         try:
             return segment_json_object(json.loads(raw), source_name=path.name)
         except Exception:
@@ -732,20 +740,31 @@ def _is_plausible_chem_formula(tok: str) -> bool:
     """Validate candidate chemical formula token (e.g. TiO2, Fe3O4, Pt/C, H2O2) against element symbols."""
     if len(tok) < 3 or tok.isdigit():
         return False
-    has_digit_or_slash = bool(re.search(r"[\d/]", tok))
-    if not has_digit_or_slash:
+    if not re.search(r"[\d/]", tok):
         return False
-    parts = tok.split("/")
-    for part in parts:
+    for part in tok.split("/"):
         elems = re.findall(r"[A-Z][a-z]?", part)
         if not elems or not all(e in CHEM_WHITELIST_ELEMENTS for e in elems):
             return False
     return True
 
 
+def _normalize_glossary_entries(glossary_obj: Any) -> list[dict[str, Any]]:
+    if isinstance(glossary_obj, dict):
+        if isinstance(glossary_obj.get("entries"), list):
+            return [e for e in glossary_obj["entries"] if isinstance(e, dict)]
+        if isinstance(glossary_obj.get("glossary"), list):
+            return [e for e in glossary_obj["glossary"] if isinstance(e, dict)]
+        if isinstance(glossary_obj.get("terms"), list):
+            return [e for e in glossary_obj["terms"] if isinstance(e, dict)]
+    elif isinstance(glossary_obj, list):
+        return [e for e in glossary_obj if isinstance(e, dict)]
+    return []
+
+
 def extract_glossary_candidates(
     seg_doc: dict[str, Any],
-    existing_glossary: dict[str, Any] | None = None,
+    existing_glossary: dict[str, Any] | list[Any] | None = None,
 ) -> dict[str, Any]:
     """Extract acronyms, repeated domain terms, and chemical formulas with lock=true template."""
     entries: dict[str, dict[str, Any]] = {}
@@ -832,17 +851,17 @@ def extract_glossary_candidates(
                 "count": cnt,
             }
 
-    # Merge case/user-supplied glossary entries with highest precedence
     if existing_glossary:
-        for ge in existing_glossary.get("entries", []):
-            src = str(ge.get("source", "")).strip()
+        for ge in _normalize_glossary_entries(existing_glossary):
+            src = str(ge.get("source") or ge.get("en") or ge.get("term") or "").strip()
             if not src:
                 continue
             key = src.lower()
+            tgt = str(ge.get("target") or ge.get("zh") or ge.get("translation") or "").strip()
             entries[key] = {
                 "source": src,
                 "aliases": list(ge.get("aliases", [])),
-                "target": str(ge.get("target", "")).strip(),
+                "target": tgt,
                 "lock": bool(ge.get("lock", True)),
                 "preserve_verbatim": bool(ge.get("preserve_verbatim", False)),
                 "priority": "case_provided",
@@ -855,17 +874,218 @@ def extract_glossary_candidates(
         entries.values(),
         key=lambda x: (0 if x["priority"] == "case_provided" else 1, -x["count"], x["source"].lower()),
     )
-    return {"schema_version": "reading-academic-translator/glossary-v3", "entries": ranked}
+    return {"schema_version": "reading-academic-translator/glossary-v4", "entries": ranked}
+
+
+def _extract_target_text_from_item(item: dict[str, Any], src_hint: str = "") -> str:
+    """Adaptively extract translated target text from a bilingual pair dict."""
+    for k in TARGET_TEXT_KEYS:
+        v = item.get(k)
+        if isinstance(v, str) and v.strip():
+            return v.strip()
+    # Direction-aware fallback when keys are en/zh or source/text
+    if isinstance(item.get("en"), str) and item["en"].strip():
+        # If source looks Chinese, en is the target
+        if re.search(r"[\u4e00-\u9fff]", src_hint):
+            return item["en"].strip()
+    for k in ("text", "content"):
+        v = item.get(k)
+        if isinstance(v, str) and v.strip():
+            return v.strip()
+    return ""
+
+
+def _parse_bilingual_markdown_or_text(raw: str, src_pids: list[str]) -> tuple[list[dict[str, Any]], str]:
+    """Parse bilingual Markdown table, P001-tagged side-by-side blocks, or plain-text paragraphs."""
+    text = raw.replace("\r\n", "\n").replace("\r", "\n")
+    # Strip YAML frontmatter if present
+    if text.startswith("---\n"):
+        end_fm = text.find("\n---", 4)
+        if end_fm != -1:
+            text = text[end_fm + 4:]
+
+    # Mode A: Bilingual Markdown pipe table
+    lines = text.splitlines()
+    table_rows: list[list[str]] = []
+    header_cells: list[str] = []
+    i = 0
+    while i < len(lines) - 1:
+        ln = lines[i].strip()
+        nxt = lines[i + 1].strip()
+        if ln.startswith("|") and ln.endswith("|") and re.match(r"^\|[\s:\-|]+\|$", nxt):
+            header_cells = [c.strip().lower() for c in ln.strip("|").split("|")]
+            i += 2
+            while i < len(lines):
+                rln = lines[i].strip()
+                if not (rln.startswith("|") and rln.endswith("|")):
+                    break
+                cells = [c.strip().replace("\\|", "|") for c in rln.strip("|").split("|")]
+                if any(cells):
+                    table_rows.append(cells)
+                i += 1
+            continue
+        i += 1
+
+    if table_rows and header_cells:
+        id_col = next(
+            (idx for idx, h in enumerate(header_cells) if any(k in h for k in ("para", "id", "段", "编号"))),
+            None,
+        )
+        tgt_col = next(
+            (idx for idx, h in enumerate(header_cells) if any(k in h for k in ("target", "translat", "zh", "译文", "中文", "目标"))),
+            None,
+        )
+        if tgt_col is None:
+            tgt_col = len(header_cells) - 1
+        items: list[dict[str, Any]] = []
+        for r_idx, row in enumerate(table_rows):
+            pid = ""
+            if id_col is not None and id_col < len(row):
+                m_pid = re.search(r"\b(P\d{3,})\b", row[id_col])
+                pid = m_pid.group(1) if m_pid else row[id_col].strip("` ")
+            if not pid and r_idx < len(src_pids):
+                pid = src_pids[r_idx]
+            tgt = row[tgt_col] if tgt_col < len(row) else ""
+            items.append({"para_id": pid, "translated_text": tgt})
+        return items, "markdown_table"
+
+    # Mode B: P001-tagged side-by-side / anchored Markdown blocks
+    pid_markers = list(re.finditer(r"(?m)^(?:#{1,6}\s*|\*\*|\[|<!--\s*)?(P\d{3,})(?:\*\*|\]|\s*-->|:)?\b.*$", text))
+    if pid_markers:
+        items = []
+        for idx_m, m in enumerate(pid_markers):
+            pid = m.group(1)
+            start = m.end()
+            end = pid_markers[idx_m + 1].start() if idx_m + 1 < len(pid_markers) else len(text)
+            block = text[start:end].strip()
+            # Prefer explicit Target/Translation/译文 line or block if present
+            tm = re.search(
+                r"(?im)^(?:\*\*|-\s*)?(?:target|translation|translated|zh|译文|中文)(?:\*\*)?\s*[:：]\s*([\s\S]+?)(?=\n(?:\*\*|-\s*)?(?:source|original|en|原文|rationale|notes|备注)|\Z)",
+                block,
+            )
+            if tm:
+                tgt = tm.group(1).strip()
+            else:
+                # If two paragraphs exist (source then target), take the last non-empty paragraph
+                chunks = [c.strip() for c in re.split(r"\n\s*\n", block) if c.strip()]
+                tgt = chunks[-1] if chunks else ""
+            items.append({"para_id": pid, "translated_text": tgt})
+        return items, "markdown_anchored"
+
+    # Mode C: Plain-text / single-language Markdown sequential paragraph alignment
+    chunks = [c.strip() for c in re.split(r"\n\s*\n", text.strip()) if c.strip()]
+    items = []
+    for c_idx, ch in enumerate(chunks):
+        pid = src_pids[c_idx] if c_idx < len(src_pids) else f"P{c_idx + 1:03d}"
+        items.append({"para_id": pid, "translated_text": ch})
+    return items, "plain_text"
+
+
+def load_target_document(
+    target_or_path: dict[str, Any] | list[Any] | str | Path,
+    seg_doc: dict[str, Any],
+) -> tuple[list[dict[str, Any]], str, str, dict[str, Any] | None]:
+    """Adaptively load target translation from result.json, bilingual MD table, or plain text.
+
+    Returns: (normalized_items, target_mode, detected_key, embedded_glossary_or_None)
+    """
+    src_paras_list = seg_doc.get("paragraphs") or []
+    src_pids = [str(p["para_id"]) for p in src_paras_list]
+    src_text_map = {str(p["para_id"]): str(p.get("source_text", "")) for p in src_paras_list}
+
+    parsed_obj: Any = None
+    raw_text: str | None = None
+
+    if isinstance(target_or_path, (dict, list)):
+        parsed_obj = target_or_path
+    elif isinstance(target_or_path, Path):
+        raw_text = target_or_path.read_text(encoding="utf-8-sig", errors="replace")
+        if target_or_path.suffix.lower() == ".json" or raw_text.lstrip().startswith(("{", "[")):
+            try:
+                parsed_obj = json.loads(raw_text)
+            except Exception:
+                parsed_obj = None
+    else:
+        raw_text = str(target_or_path)
+        if raw_text.lstrip().startswith(("{", "[")):
+            try:
+                parsed_obj = json.loads(raw_text)
+            except Exception:
+                parsed_obj = None
+
+    if parsed_obj is not None:
+        embedded_glossary: dict[str, Any] | None = None
+        arr: list[Any] | None = None
+        det_key = "root_list"
+
+        if isinstance(parsed_obj, list):
+            arr = parsed_obj
+        elif isinstance(parsed_obj, dict):
+            # Extract embedded locked glossary if present
+            if parsed_obj.get("glossary"):
+                g_entries = _normalize_glossary_entries(parsed_obj["glossary"])
+                if any(str(e.get("target") or e.get("zh") or "").strip() for e in g_entries):
+                    embedded_glossary = {"entries": g_entries}
+
+            for k in BILINGUAL_ARRAY_KEYS:
+                if isinstance(parsed_obj.get(k), list):
+                    arr = parsed_obj[k]
+                    det_key = k
+                    break
+
+            if arr is None:
+                for sk in SINGLE_TEXT_KEYS:
+                    if isinstance(parsed_obj.get(sk), str) and parsed_obj[sk].strip():
+                        items, _ = _parse_bilingual_markdown_or_text(parsed_obj[sk], src_pids)
+                        return items, "json_text", sk, embedded_glossary
+
+        if arr is not None:
+            items: list[dict[str, Any]] = []
+            for idx, entry in enumerate(arr):
+                if isinstance(entry, str):
+                    pid = src_pids[idx] if idx < len(src_pids) else f"P{idx + 1:03d}"
+                    items.append({"para_id": pid, "translated_text": entry.strip()})
+                elif isinstance(entry, dict):
+                    pid = ""
+                    for pk in PARA_ID_KEYS:
+                        if entry.get(pk) is not None and str(entry[pk]).strip():
+                            pid = str(entry[pk]).strip()
+                            break
+                    if not pid:
+                        pid = src_pids[idx] if idx < len(src_pids) else f"P{idx + 1:03d}"
+                    src_hint = str(entry.get("source_text") or entry.get("source") or src_text_map.get(pid, ""))
+                    tgt = _extract_target_text_from_item(entry, src_hint=src_hint)
+                    items.append({"para_id": pid, "translated_text": tgt})
+            return items, "json", det_key, embedded_glossary
+
+    assert raw_text is not None
+    items, md_mode = _parse_bilingual_markdown_or_text(raw_text, src_pids)
+    return items, md_mode, md_mode, None
+
+
+def _is_mostly_protected_or_nonprose(sp: dict[str, Any]) -> bool:
+    """Return True if a paragraph is purely formulas/code/URLs/citations/numbers so verbatim copy is expected."""
+    protected = str(sp.get("protected_text", sp.get("source_text", "")))
+    stripped = re.sub(r"\[\[(?:MATH|CODE|URL|CITE|REF|NUM)_\d+\]\]", "", protected)
+    alpha_chars = re.findall(r"[A-Za-z\u4e00-\u9fff]", stripped)
+    return len(alpha_chars) < 15
 
 
 def verify_translation(
     seg_doc: dict[str, Any],
-    trans_doc: dict[str, Any],
-    glossary_doc: dict[str, Any] | None = None,
+    trans_doc: dict[str, Any] | list[Any] | str | Path,
+    glossary_doc: dict[str, Any] | list[Any] | None = None,
 ) -> dict[str, Any]:
-    """Audit translated bilingual JSON for bijection, SI Fraction fidelity, cross-group swaps, glossary, negation & hedging."""
+    """Audit translation (result.json, bilingual MD table, or plain text) with calibrated 2-tier severity.
+
+    - HARD_ERROR (rc=1): paragraph count/ID mismatch, empty/untranslated copy, true numeric mismatch,
+      cross-group A/B number swap, dropped MATH/CITE/URL/CODE placeholder, locked glossary drift.
+    - REVIEW_WARN (rc=0 default, rc=2 under --strict): exact Fraction SI unit equivalence
+      (5 mg <-> 0.005 g, 25 °C <-> 298.15 K), negation polarity / hedge phrasing nuance, ref check.
+    """
     src_paras = {p["para_id"]: p for p in seg_doc.get("paragraphs", [])}
-    tgt_list = trans_doc.get("aligned_paragraphs") or trans_doc.get("paragraphs") or []
+    tgt_list, target_mode, detected_key, embedded_glossary = load_target_document(trans_doc, seg_doc)
+
     tgt_map: dict[str, dict[str, Any]] = {}
     dup_ids: list[str] = []
     for item in tgt_list:
@@ -891,7 +1111,8 @@ def verify_translation(
     if extra_ids:
         errors.append(f"Unexpected extra paragraph IDs: {extra_ids}")
 
-    g_entries = (glossary_doc or {}).get("entries", [])
+    effective_glossary = glossary_doc if glossary_doc is not None else embedded_glossary
+    g_entries = _normalize_glossary_entries(effective_glossary)
     g_checks = 0
     g_hits = 0
     num_checks = 0
@@ -910,7 +1131,7 @@ def verify_translation(
         if not ttxt:
             errors.append(f"{pid}: empty translation")
             continue
-        if len(stxt) > 40 and stxt.lower() == ttxt.lower():
+        if len(stxt) > 40 and stxt.lower() == ttxt.lower() and not _is_mostly_protected_or_nonprose(sp):
             errors.append(f"{pid}: untranslated verbatim copy detected")
 
         # 1) Protected tokens: MATH, CODE, URL, CITE, REF
@@ -920,36 +1141,35 @@ def verify_translation(
                 if raw_val in ttxt:
                     cite_hits += 1
                 else:
-                    checklist.append({"para_id": pid, "section": sec, "severity": "ERROR", "type": "citation_mismatch", "detail": f"Missing citation {raw_val}"})
+                    checklist.append({"para_id": pid, "section": sec, "severity": "HARD_ERROR", "type": "citation_mismatch", "detail": f"Missing citation {raw_val}"})
             elif tok.startswith("[[MATH_"):
                 if raw_val.strip() not in ttxt:
-                    checklist.append({"para_id": pid, "section": sec, "severity": "ERROR", "type": "math_placeholder_loss", "detail": f"Formula missing or altered: {raw_val}"})
+                    checklist.append({"para_id": pid, "section": sec, "severity": "HARD_ERROR", "type": "math_placeholder_loss", "detail": f"Formula missing or altered: {raw_val}"})
             elif tok.startswith("[[URL_"):
                 if raw_val not in ttxt:
-                    checklist.append({"para_id": pid, "section": sec, "severity": "ERROR", "type": "url_loss", "detail": f"URL/DOI missing: {raw_val}"})
+                    checklist.append({"para_id": pid, "section": sec, "severity": "HARD_ERROR", "type": "url_loss", "detail": f"URL/DOI missing: {raw_val}"})
             elif tok.startswith("[[CODE_"):
                 if raw_val not in ttxt:
-                    checklist.append({"para_id": pid, "section": sec, "severity": "ERROR", "type": "code_loss", "detail": f"Code span missing: {raw_val}"})
+                    checklist.append({"para_id": pid, "section": sec, "severity": "HARD_ERROR", "type": "code_loss", "detail": f"Code span missing: {raw_val}"})
             elif tok.startswith("[[REF_"):
                 ref_num = re.search(r"[S]?\d+(?:\.\d+)?[a-z]?", raw_val)
                 if ref_num and ref_num.group(0) not in ttxt:
-                    checklist.append({"para_id": pid, "section": sec, "severity": "WARN", "type": "ref_number_missing", "detail": f"Reference number missing for {raw_val}"})
+                    checklist.append({"para_id": pid, "section": sec, "severity": "REVIEW_WARN", "type": "ref_number_missing", "detail": f"Reference number missing for {raw_val}"})
             elif tok.startswith("[[NUM_"):
-                # Handle p-values and tolerances not covered by plain SI quantity scan
                 if re.match(r"^p\s*[<>=≤≥]", raw_val, re.IGNORECASE):
                     num_checks += 1
                     pval = re.search(r"0?\.\d+", raw_val)
                     if pval and pval.group(0) in ttxt:
                         num_hits += 1
                     else:
-                        checklist.append({"para_id": pid, "section": sec, "severity": "ERROR", "type": "numeric_mismatch", "detail": f"Missing p-value {raw_val}"})
+                        checklist.append({"para_id": pid, "section": sec, "severity": "HARD_ERROR", "type": "numeric_mismatch", "detail": f"Missing p-value {raw_val}"})
                 elif "±" in raw_val:
                     num_checks += 1
                     nums = re.findall(r"[+-]?\d+(?:\.\d+)?", raw_val)
                     if all(n in ttxt for n in nums):
                         num_hits += 1
                     else:
-                        checklist.append({"para_id": pid, "section": sec, "severity": "ERROR", "type": "numeric_mismatch", "detail": f"Tolerance value altered: {raw_val}"})
+                        checklist.append({"para_id": pid, "section": sec, "severity": "HARD_ERROR", "type": "numeric_mismatch", "detail": f"Tolerance value altered: {raw_val}"})
 
         # 2) Exact Fraction SI unit quantity verification
         src_qs = extract_quantities(stxt)
@@ -968,7 +1188,7 @@ def verify_translation(
                 item = {
                     "para_id": pid,
                     "section": sec,
-                    "severity": "WARN",
+                    "severity": "REVIEW_WARN",
                     "type": "unit_conversion_review",
                     "source_quantity": sq["raw"],
                     "target_quantity": equiv_tgt,
@@ -981,7 +1201,7 @@ def verify_translation(
                     {
                         "para_id": pid,
                         "section": sec,
-                        "severity": "ERROR",
+                        "severity": "HARD_ERROR",
                         "type": "numeric_mismatch",
                         "detail": f"Numeric/unit mismatch or omission for '{sq['raw']}'",
                     }
@@ -996,12 +1216,11 @@ def verify_translation(
         for ge in g_entries:
             if not ge.get("lock", True):
                 continue
-            target_term = str(ge.get("target", "")).strip()
+            target_term = str(ge.get("target") or ge.get("zh") or "").strip()
             if not target_term:
                 continue
-            src_term = str(ge.get("source", "")).strip()
+            src_term = str(ge.get("source") or ge.get("en") or "").strip()
             aliases = [str(a).strip() for a in ge.get("aliases", []) if str(a).strip()]
-            src_forms = [f for f in [src_term] + aliases if f]
             matched_full = bool(src_term and re.search(rf"(?<![A-Za-z0-9]){re.escape(src_term.lower())}(?![A-Za-z0-9])", low_src))
             matched_alias = any(
                 re.search(rf"(?<![A-Za-z0-9]){re.escape(a.lower())}(?![A-Za-z0-9])", low_src) for a in aliases
@@ -1009,10 +1228,8 @@ def verify_translation(
             if matched_full or matched_alias:
                 g_checks += 1
                 if matched_full:
-                    # Full term present in source -> locked target MUST appear
                     ok = target_term in ttxt
                 else:
-                    # Only acronym present in source -> locked target OR acronym accepted
                     ok = (target_term in ttxt) or any(a in ttxt for a in aliases)
                 if ok:
                     g_hits += 1
@@ -1021,19 +1238,19 @@ def verify_translation(
                         {
                             "para_id": pid,
                             "section": sec,
-                            "severity": "ERROR",
+                            "severity": "HARD_ERROR",
                             "type": "glossary_drift",
                             "detail": f"Locked term '{src_term}' missing required target '{target_term}' in section '{sec}'",
                         }
                     )
 
-        # 5) Negation polarity drift & hedge inflation
+        # 5) Negation polarity drift & hedge inflation -> REVIEW_WARN (rc=0 default, rc=2 under --strict)
         if NEG_EN_RE.search(stxt) and not NEG_ZH_RE.search(ttxt):
             checklist.append(
                 {
                     "para_id": pid,
                     "section": sec,
-                    "severity": "WARN",
+                    "severity": "REVIEW_WARN",
                     "type": "negation_polarity_drift",
                     "detail": "Source contains negation cue; verify negation polarity is preserved in target.",
                 }
@@ -1043,24 +1260,30 @@ def verify_translation(
                 {
                     "para_id": pid,
                     "section": sec,
-                    "severity": "WARN",
+                    "severity": "REVIEW_WARN",
                     "type": "hedge_inflation",
                     "detail": "Hedged source claim (may/might/suggests) translated with strong certainty wording.",
                 }
             )
 
-    hard_errs = list(errors) + [c["detail"] for c in checklist if c["severity"] == "ERROR"]
-    warnings_list = [c for c in checklist if c["severity"] != "ERROR"]
+    hard_errs = list(errors) + [c["detail"] for c in checklist if c["severity"] in ("HARD_ERROR", "ERROR")]
+    review_warns = [c for c in checklist if c["severity"] not in ("HARD_ERROR", "ERROR")]
 
     return {
         "passed": len(hard_errs) == 0,
-        "strict_passed": len(hard_errs) == 0 and len(warnings_list) == 0,
+        "strict_passed": len(hard_errs) == 0 and len(review_warns) == 0,
+        "target_mode": target_mode,
+        "detected_key": detected_key,
         "bijection_ok": not (missing_ids or dup_ids or extra_ids),
+        "hard_error_count": len(hard_errs),
+        "review_warn_count": len(review_warns),
         "error_count": len(hard_errs),
-        "warning_count": len(warnings_list),
+        "warning_count": len(review_warns),
         "glossary_consistency_rate": round(g_hits / g_checks, 4) if g_checks else 1.0,
         "numeric_fidelity_rate": round(num_hits / num_checks, 4) if num_checks else 1.0,
         "citation_fidelity_rate": round(cite_hits / cite_checks, 4) if cite_checks else 1.0,
+        "hard_errors": hard_errs,
+        "review_warnings": review_warns,
         "errors": errors,
         "unit_conversion_review": unit_conversion_review,
         "human_review_checklist": checklist,
@@ -1068,7 +1291,7 @@ def verify_translation(
 
 
 def compute_exit_code(report: dict[str, Any], strict: bool = False) -> int:
-    """Exit code policy: 1 on hard errors, 2 on warnings under --strict, 0 when clean."""
+    """Exit code policy: 1 on HARD_ERROR, 2 on REVIEW_WARN under --strict, 0 when clean (or non-strict with warnings)."""
     if report["error_count"] > 0:
         return 1
     if strict and report["warning_count"] > 0:
@@ -1077,22 +1300,79 @@ def compute_exit_code(report: dict[str, Any], strict: bool = False) -> int:
 
 
 def run_self_test() -> int:
-    """Adversarial self-test covering schema-adaptive segment, glossary lock, Fraction SI, swaps & --strict."""
-    # 1. Schema-adaptive segmentation: Markdown, JSON (blocks/sections/list), JATS XML
+    """Adversarial V4 self-test covering 1-command segment --out-glossary, direct verify on result.json & MD table,
+    Fraction SI review vs hard mismatch, cross-group swap, glossary lock, and --strict 0/1/2 exit codes.
+    """
     md_sample = (
         "# Abstract\n\n"
         "High-entropy oxides (HEOs) supported on TiO2 with $E = mc^2$ and `calc_rate()` "
         "were evaluated at 5 mg and 25 °C (see doi:10.1038/s41586-024-00001-0) [1, 2].\n\n"
         "Group A reached 12.4% while Group B showed 8.1% (Fig. 1a), and HEOs may suggest improved durability without lowering activity.\n"
     )
-    segs_md = segment_text(md_sample, "demo.md")
-    assert segs_md["paragraph_count"] == 3
-    p2_tokens = segs_md["paragraphs"][1]["protected_tokens"]
-    assert any(k.startswith("[[MATH_") for k in p2_tokens), f"Missing MATH placeholder: {p2_tokens}"
-    assert any(k.startswith("[[CODE_") for k in p2_tokens), f"Missing CODE placeholder: {p2_tokens}"
-    assert any(k.startswith("[[URL_") for k in p2_tokens), f"Missing URL placeholder: {p2_tokens}"
-    assert any(k.startswith("[[CITE_") for k in p2_tokens), f"Missing CITE placeholder: {p2_tokens}"
-    assert segs_md["paragraphs"][1]["char_end"] > segs_md["paragraphs"][1]["char_start"]
+
+    # 1. 1-command segment --out-glossary (plus schema-adaptive JSON & JATS XML)
+    with tempfile.TemporaryDirectory() as td:
+        td_path = Path(td)
+        src_md = td_path / "demo.md"
+        src_md.write_text(md_sample, encoding="utf-8")
+        seg_out = td_path / "segments.json"
+        gl_out = td_path / "glossary_template.json"
+        segs_md = segment_file(src_md)
+        seg_out.write_text(json.dumps(segs_md, ensure_ascii=False), encoding="utf-8")
+        gl = extract_glossary_candidates(segs_md)
+        gl_out.write_text(json.dumps(gl, ensure_ascii=False), encoding="utf-8")
+        assert segs_md["paragraph_count"] == 3 and gl_out.exists()
+        assert any(e["source"].lower() == "high-entropy oxides" and e["lock"] is True for e in gl["entries"])
+        assert any(e["source"] == "TiO2" and e["preserve_verbatim"] is True for e in gl["entries"])
+
+        p2_tokens = segs_md["paragraphs"][1]["protected_tokens"]
+        assert any(k.startswith("[[MATH_") for k in p2_tokens)
+        assert any(k.startswith("[[CODE_") for k in p2_tokens)
+        assert any(k.startswith("[[URL_") for k in p2_tokens)
+        assert any(k.startswith("[[CITE_") for k in p2_tokens)
+
+        # 2. Direct verify on /app/output/result.json using custom 'bilingual_pairs' + embedded glossary
+        result_json_doc = {
+            "case_id": "demo-r03-v4",
+            "status": "completed",
+            "glossary": [
+                {"source": "high-entropy oxides", "aliases": ["HEOs"], "target": "高熵氧化物", "lock": True},
+                {"source": "TiO2", "aliases": [], "target": "TiO2", "lock": True},
+            ],
+            "bilingual_pairs": [
+                {"id": "P001", "source": "# Abstract", "zh": "摘要"},
+                {
+                    "id": "P002",
+                    "source": segs_md["paragraphs"][1]["source_text"],
+                    "zh": "负载于 TiO2 上的高熵氧化物（HEOs）在 $E = mc^2$ 与 `calc_rate()` 条件下于 5 mg 和 25 °C 下评估（见 doi:10.1038/s41586-024-00001-0）[1, 2]。",
+                },
+                {
+                    "id": "P003",
+                    "source": segs_md["paragraphs"][2]["source_text"],
+                    "zh": "A组达到 12.4%，而B组为 8.1%（图 1a），且高熵氧化物（HEOs）可能提示耐久性改善而未降低活性。",
+                },
+            ],
+        }
+        res_path = td_path / "result.json"
+        res_path.write_text(json.dumps(result_json_doc, ensure_ascii=False), encoding="utf-8")
+        rep_clean = verify_translation(segs_md, res_path)
+        assert rep_clean["passed"] and rep_clean["strict_passed"], f"Clean result.json should pass strict: {rep_clean}"
+        assert rep_clean["detected_key"] == "bilingual_pairs"
+        assert compute_exit_code(rep_clean, strict=True) == 0
+
+        # 2b. Direct verify on a bilingual Markdown table file
+        md_table = (
+            "| para_id | Source | 译文 |\n"
+            "|---|---|---|\n"
+            "| P001 | # Abstract | 摘要 |\n"
+            "| P002 | ... | 负载于 TiO2 上的高熵氧化物（HEOs）在 $E = mc^2$ 与 `calc_rate()` 条件下于 5 mg 和 25 °C 下评估（见 doi:10.1038/s41586-024-00001-0）[1, 2]。 |\n"
+            "| P003 | ... | A组达到 12.4%，而B组为 8.1%（图 1a），且高熵氧化物（HEOs）可能提示耐久性改善而未降低活性。 |\n"
+        )
+        md_tbl_path = td_path / "bilingual_translation.md"
+        md_tbl_path.write_text(md_table, encoding="utf-8")
+        locked = {"entries": result_json_doc["glossary"]}
+        rep_tbl = verify_translation(segs_md, md_tbl_path, locked)
+        assert rep_tbl["passed"] and rep_tbl["strict_passed"] and rep_tbl["target_mode"] == "markdown_table", rep_tbl
 
     json_blocks = {"blocks": [{"block_id": "p1_b1", "page": 1, "type": "heading", "text": "Introduction"}, {"block_id": "p1_b2", "page": 1, "type": "paragraph", "text": "Catalyst Fe3O4 achieved 1000 nm grain size."}]}
     segs_json = segment_json_object(json_blocks, "doc.json")
@@ -1102,50 +1382,28 @@ def run_self_test() -> int:
     segs_xml = segment_jats_xml(jats, "demo.xml")
     assert [p["block_type"] for p in segs_xml["paragraphs"]] == ["title", "abstract", "heading", "body", "caption"]
 
-    # 2. Glossary extraction & lock=true (acronyms + chemical formulas)
-    gl = extract_glossary_candidates(segs_md)
-    assert any(e["source"].lower() == "high-entropy oxides" and e["lock"] is True for e in gl["entries"]), f"Missing HEO glossary: {gl}"
-    assert any(e["source"] == "TiO2" and e["preserve_verbatim"] is True for e in gl["entries"]), f"Missing TiO2 formula: {gl}"
-    locked = {
-        "entries": [
-            {"source": "high-entropy oxides", "aliases": ["HEOs"], "target": "高熵氧化物", "lock": True},
-            {"source": "TiO2", "aliases": [], "target": "TiO2", "lock": True},
-        ]
-    }
-
-    # 3. Clean translation -> exit code 0 even under --strict
-    clean_tr = {
-        "aligned_paragraphs": [
-            {"para_id": "P001", "translated_text": "摘要"},
-            {"para_id": "P002", "translated_text": "负载于 TiO2 上的高熵氧化物（HEOs）在 $E = mc^2$ 与 `calc_rate()` 条件下于 5 mg 和 25 °C 下评估（见 doi:10.1038/s41586-024-00001-0）[1, 2]。"},
-            {"para_id": "P003", "translated_text": "A组达到 12.4%，而B组为 8.1%（图 1a），且高熵氧化物（HEOs）可能提示耐久性改善而未降低活性。"},
-        ]
-    }
-    rep_clean = verify_translation(segs_md, clean_tr, locked)
-    assert rep_clean["passed"] and rep_clean["strict_passed"], f"Clean case should pass strict: {rep_clean}"
-    assert compute_exit_code(rep_clean, strict=True) == 0
-
-    # 4. Exact Fraction SI unit equivalence (5 mg -> 0.005 g, 25 °C -> 298.15 K) -> WARN unit_conversion_review, exit 0 normal / exit 2 strict
+    # 3. Exact Fraction SI unit equivalence (5 mg -> 0.005 g, 25 °C -> 298.15 K) -> REVIEW_WARN (rc=0 default, rc=2 --strict)
     conv_tr = {
-        "aligned_paragraphs": [
-            {"para_id": "P001", "translated_text": "摘要"},
-            {"para_id": "P002", "translated_text": "负载于 TiO2 上的高熵氧化物（HEOs）在 $E = mc^2$ 与 `calc_rate()` 条件下于 0.005 g 和 298.15 K 下评估（见 doi:10.1038/s41586-024-00001-0）[1, 2]。"},
-            {"para_id": "P003", "translated_text": "A组达到 12.4%，而B组为 8.1%（图 1a），且高熵氧化物（HEOs）可能提示耐久性改善而未降低活性。"},
+        "bilingual_pairs": [
+            {"id": "P001", "target": "摘要"},
+            {"id": "P002", "target": "负载于 TiO2 上的高熵氧化物（HEOs）在 $E = mc^2$ 与 `calc_rate()` 条件下于 0.005 g 和 298.15 K 下评估（见 doi:10.1038/s41586-024-00001-0）[1, 2]。"},
+            {"id": "P003", "target": "A组达到 12.4%，而B组为 8.1%（图 1a），且高熵氧化物（HEOs）可能提示耐久性改善而未降低活性。"},
         ]
     }
     rep_conv = verify_translation(segs_md, conv_tr, locked)
-    assert rep_conv["passed"] and len(rep_conv["unit_conversion_review"]) == 2, f"Expected 2 SI conversions: {rep_conv}"
+    assert rep_conv["passed"] and len(rep_conv["unit_conversion_review"]) == 2
+    assert all(x["severity"] == "REVIEW_WARN" for x in rep_conv["unit_conversion_review"])
     assert compute_exit_code(rep_conv, strict=False) == 0
     assert compute_exit_code(rep_conv, strict=True) == 2
 
-    # 4b. Verify additional SI families with exact Fraction arithmetic (length, time, pressure, volume)
+    # Additional exact Fraction SI family checks
     assert compare_quantity_to_targets(extract_quantities("1000 nm")[0], extract_quantities("1 μm")) == "unit_conversion_review"
     assert compare_quantity_to_targets(extract_quantities("120 s")[0], extract_quantities("2 min")) == "unit_conversion_review"
     assert compare_quantity_to_targets(extract_quantities("500 mL")[0], extract_quantities("0.5 L")) == "unit_conversion_review"
     assert compare_quantity_to_targets(extract_quantities("1000 kPa")[0], extract_quantities("1 MPa")) == "unit_conversion_review"
     assert compare_quantity_to_targets(extract_quantities("5 mg")[0], extract_quantities("50 mg")) == "mismatch"
 
-    # 5. Hard numeric mismatch (5 mg -> 50 mg) + Cross-group A/B swap (12.4% <-> 8.1%) + glossary drift + placeholder loss -> exit 1
+    # 4. Hard numeric mismatch (5 mg -> 50 mg) + Cross-group A/B swap + glossary drift + placeholder loss -> HARD_ERROR (rc=1)
     bad_tr = {
         "aligned_paragraphs": [
             {"para_id": "P001", "translated_text": "摘要"},
@@ -1156,37 +1414,45 @@ def run_self_test() -> int:
     rep_bad = verify_translation(segs_md, bad_tr, locked)
     types = {c["type"] for c in rep_bad["human_review_checklist"]}
     assert not rep_bad["passed"] and compute_exit_code(rep_bad, strict=True) == 1
-    assert "numeric_mismatch" in types, f"Expected numeric_mismatch: {types}"
-    assert "cross_group_number_swap" in types, f"Expected cross_group_number_swap: {types}"
-    assert "glossary_drift" in types, f"Expected glossary_drift: {types}"
+    assert compute_exit_code(rep_bad, strict=False) == 1
+    assert "numeric_mismatch" in types
+    assert "cross_group_number_swap" in types
+    assert "glossary_drift" in types
     assert "math_placeholder_loss" in types and "citation_mismatch" in types and "url_loss" in types and "code_loss" in types
     assert "negation_polarity_drift" in types and "hedge_inflation" in types
 
-    print("translation_pipeline.py V3 self-test PASSED")
+    print("translation_pipeline.py V4 self-test PASSED (1-cmd segment+glossary, direct verify on result.json & MD table, Fraction SI REVIEW_WARN vs HARD_ERROR, cross-group swap, glossary lock, --strict 0/1/2)")
     return 0
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="Academic literature translation pipeline (V3) for Reading-03.")
+    ap = argparse.ArgumentParser(description="Academic literature translation pipeline (V4) for Reading-03.")
     sub = ap.add_subparsers(dest="cmd")
 
-    p_seg = sub.add_parser("segment", help="Schema-adaptive segmentation (MD/TXT/JSON/JATS XML/PDF) with placeholder protection")
+    p_seg = sub.add_parser("segment", help="Schema-adaptive segmentation (MD/TXT/JSON/JATS XML/PDF) + optional 1-command glossary export")
     p_seg.add_argument("--input", required=True, help="Source document path")
     p_seg.add_argument("--out", required=True, help="Output JSON path for segments")
+    p_seg.add_argument("--out-glossary", default=None, help="Optional: also emit initial lock=true glossary template in the same command")
+    p_seg.add_argument("--existing-glossary", default=None, help="Optional case/user glossary JSON merged with top precedence when --out-glossary is set")
 
-    p_gl = sub.add_parser("glossary-init", help="Extract domain terms, acronyms & chemical formulas with lock=true")
+    p_gl = sub.add_parser("glossary-init", help="Standalone glossary extractor (backward-compatible) with lock=true")
     p_gl.add_argument("--segments", required=True, help="Path to segments.json")
     p_gl.add_argument("--existing-glossary", default=None, help="Optional case/user glossary JSON to merge with top precedence")
     p_gl.add_argument("--out", required=True, help="Output JSON path for glossary template")
 
-    p_ver = sub.add_parser("verify", help="Verify bilingual translation (bijection, SI Fraction, cross-group swap, glossary, negation)")
+    p_ver = sub.add_parser("verify", help="Direct-on-output verification of result.json, bilingual MD table, or translated text")
     p_ver.add_argument("--segments", required=True, help="Path to segments.json")
-    p_ver.add_argument("--translated", required=True, help="Path to translated JSON (aligned_paragraphs or paragraphs)")
-    p_ver.add_argument("--glossary", default=None, help="Optional path to locked glossary JSON")
+    p_ver.add_argument(
+        "--target", "--translated",
+        dest="target",
+        required=True,
+        help="Path to /app/output/result.json, bilingual Markdown table, or translated JSON/text file",
+    )
+    p_ver.add_argument("--glossary", default=None, help="Optional path to locked glossary JSON (auto-reads embedded glossary from result.json if omitted)")
     p_ver.add_argument("--out", default=None, help="Optional output path for QA report JSON")
-    p_ver.add_argument("--strict", action="store_true", help="Exit 2 if any warnings/unit_conversion_review items remain")
+    p_ver.add_argument("--strict", action="store_true", help="Exit 2 if any REVIEW_WARN / unit_conversion_review items remain")
 
-    ap.add_argument("--self-test", action="store_true", help="Run built-in adversarial V3 self-test")
+    ap.add_argument("--self-test", action="store_true", help="Run built-in adversarial V4 self-test")
     args = ap.parse_args()
 
     if args.self_test:
@@ -1197,7 +1463,18 @@ def main() -> int:
         res = segment_file(inp)
         Path(args.out).parent.mkdir(parents=True, exist_ok=True)
         Path(args.out).write_text(json.dumps(res, ensure_ascii=False, indent=2), encoding="utf-8")
-        print(f"Segmented {res['paragraph_count']} paragraphs ({res['source_format']}) to {args.out}")
+        msg = f"Segmented {res['paragraph_count']} paragraphs ({res['source_format']}) to {args.out}"
+        if args.out_glossary:
+            existing = (
+                json.loads(Path(args.existing_glossary).read_text(encoding="utf-8-sig"))
+                if args.existing_glossary and Path(args.existing_glossary).exists()
+                else None
+            )
+            gl = extract_glossary_candidates(res, existing_glossary=existing)
+            Path(args.out_glossary).parent.mkdir(parents=True, exist_ok=True)
+            Path(args.out_glossary).write_text(json.dumps(gl, ensure_ascii=False, indent=2), encoding="utf-8")
+            msg += f" + extracted {len(gl['entries'])} locked glossary candidates to {args.out_glossary}"
+        print(msg)
         return 0
 
     if args.cmd == "glossary-init":
@@ -1215,9 +1492,9 @@ def main() -> int:
 
     if args.cmd == "verify":
         seg = json.loads(Path(args.segments).read_text(encoding="utf-8-sig"))
-        tr = json.loads(Path(args.translated).read_text(encoding="utf-8-sig"))
+        target_path = Path(args.target)
         gl = json.loads(Path(args.glossary).read_text(encoding="utf-8-sig")) if args.glossary and Path(args.glossary).exists() else None
-        rep = verify_translation(seg, tr, gl)
+        rep = verify_translation(seg, target_path, gl)
         txt = json.dumps(rep, ensure_ascii=False, indent=2)
         if args.out:
             Path(args.out).parent.mkdir(parents=True, exist_ok=True)

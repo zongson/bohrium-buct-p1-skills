@@ -1,12 +1,16 @@
 #!/usr/bin/env python3
-"""Zero-dependency academic polishing tokenizer & deterministic clause-aware auditor (V3, Writing-02).
+"""Zero-dependency academic polishing tokenizer & deterministic clause-aware auditor (V4, Writing-02).
 
 Synthesizes engineering guards from binary-husky/gpt_academic and bahayonghang/academic-writing-skills:
 - Syntax-safe tokenization protecting LaTeX math, citations, float refs, code spans, and URLs
-- Clause-level hedge & negation migration detection (catches cross-clause shifts with unchanged whole-paragraph counts)
+- Smart lexical-Jaccard clause alignment distinguishing legitimate syntactic fronting/reordering
+  from true cross-clause hedge/negation migration (plus REVIEW_REQUIRED on ambiguous clause splits/merges)
+- Direct input support for plain text, Markdown, LaTeX, or JSON (auto-extracting revised text & edit ledger
+  from result.json when passed directly)
 - Exact conservation of numbers, signs, units, citations, cross-refs, LaTeX math, and locked glossary terms
 - Scientific whitelist exemptions (绝对误差, 绝对温度, 显著性, p < 0.05, statistical significance, absolute error)
-- AI hype cliché detection, register-aware checks (journal|grant|abstract|response), edit-ledger validation, and --strict exit codes (0/1/2)
+- EN+ZH AI hype cliché detection, 4-register checks (journal|grant|abstract|rebuttal), edit-ledger validation,
+  and --strict exit codes (0=clean, 1=hard errors, 2=warnings)
 - Explicit epistemic separation: always emits meaning_check="NEEDS-LLM"
 """
 
@@ -38,13 +42,16 @@ NUM_UNIT_RE = re.compile(
 ACRONYM_EN_RE = re.compile(r"\b([A-Za-z][A-Za-z0-9\- ]{3,55}?)\s*\(([A-Z][A-Z0-9\-]{1,10}s?)\)")
 ACRONYM_ZH_RE = re.compile(r"([\u4e00-\u9fff]{2,18})\s*[（(](?:[A-Za-z][A-Za-z0-9\- ]{2,55}[,，]\s*)?([A-Z][A-Z0-9\-]{1,10})[）)]")
 
-# Protect abbreviations before clause/sentence splitting
+# Protect abbreviations and decimals before clause/sentence splitting
 ABBREV_RE = re.compile(r"\b(?:Fig|Figs|Eq|Eqs|Sec|No|Dr|Prof|Mr|Ms|vs|al|approx|ca|e\.g|i\.e)\.", re.IGNORECASE)
 DECIMAL_RE = re.compile(r"\d+\.\d+")
 CLAUSE_SPLIT_RE = re.compile(
-    r"(?:;\s*|；\s*|\.\s+|。\s*|,\s+(?:whereas|while|but|however)\s+|，(?:但|而))",
+    r"(?:;\s*|；\s*|\.\s+|。\s*|[!?！？]\s+|,\s+(?:whereas|while|but|however|although|though|yet|because|since)\s+|，(?:但|而|尽管|虽然|然而|因为|由于))",
     re.IGNORECASE,
 )
+FRONTED_EN_SUBORD_RE = re.compile(r"^(?:although|though|while|whereas|because|since|if|unless)\b", re.IGNORECASE)
+FRONTED_EN_COMMA_RE = re.compile(r",\s+(?!(?:which|who|whom|whose|that|where|when)\b)", re.IGNORECASE)
+FRONTED_ZH_SUBORD_RE = re.compile(r"^(?:虽然|尽管|因为|由于|如果|若)")
 
 # Scientific whitelist (must NEVER trigger overclaim / absolute-wording warnings)
 SCIENTIFIC_WHITELIST_RE = re.compile(
@@ -133,6 +140,41 @@ FIRST_PERSON_PLUR_RE = re.compile(r"\b(?:we|our|ours|ourselves)\b", re.IGNORECAS
 DEFENSIVE_TONE_RE = re.compile(r"\b(?:obviously|clearly wrong|misunderstood|simply false|ridiculous|completely incorrect)\b", re.IGNORECASE)
 GRANT_FUTURE_RE = re.compile(r"(?:\b(?:will|aim(?:s)?\s+to|propos(?:e|es)\s+to|plan(?:s)?\s+to)\b|拟|计划|预期)", re.IGNORECASE)
 
+CONTENT_STOPWORDS: set[str] = {
+    "the", "an", "is", "are", "was", "were", "be", "been", "being",
+    "to", "of", "in", "on", "for", "with", "and", "or", "as", "by", "at", "from",
+    "that", "this", "these", "those", "it", "its", "their", "our", "we", "they",
+    "although", "though", "while", "whereas", "but", "however", "yet", "because", "since", "if", "unless",
+    "did", "do", "does", "will", "would", "shall", "should", "can", "could", "may", "might",
+    "has", "have", "had", "not", "no", "never", "neither", "nor", "without", "also", "very", "more", "most",
+    "的", "了", "在", "是", "和", "与", "对", "为", "其", "将", "并", "且", "但", "而", "仍", "也", "都",
+    "虽然", "尽管", "然而", "因为", "由于", "可能", "或许", "也许", "没有", "并未", "并非", "不", "未", "无",
+}
+
+REVISED_JSON_KEYS = (
+    "polished_manuscript",
+    "polished_text",
+    "revised_manuscript",
+    "revised_text",
+    "polished",
+    "revised",
+    "output_text",
+    "manuscript",
+    "text",
+    "content",
+)
+ORIGINAL_JSON_KEYS = (
+    "original_manuscript",
+    "original_text",
+    "source_text",
+    "manuscript",
+    "input_text",
+    "original",
+    "text",
+    "content",
+)
+LEDGER_JSON_KEYS = ("revision_table", "edit_ledger", "revisions", "edits", "change_records")
+
 
 def mask_protected(text: str) -> tuple[str, dict[str, str]]:
     mapping: dict[str, str] = {}
@@ -159,13 +201,69 @@ def _strip_whitelist(text: str) -> str:
     return SCIENTIFIC_WHITELIST_RE.sub(" ", text)
 
 
+def extract_text_and_ledger_from_payload(
+    raw: str,
+    role: str = "revised",
+    is_json_hint: bool = False,
+) -> tuple[str, Any, dict[str, Any] | None]:
+    """Accept plain text, Markdown, LaTeX, or JSON (e.g., result.json) directly.
+
+    Returns (extracted_text, extracted_ledger_or_None, parsed_json_dict_or_None).
+    """
+    stripped = raw.strip()
+    if not is_json_hint and not stripped.startswith("{"):
+        return raw, None, None
+    try:
+        doc = json.loads(stripped)
+    except Exception:
+        return raw, None, None
+    if not isinstance(doc, dict):
+        return raw, None, None
+
+    keys = ORIGINAL_JSON_KEYS if role == "original" else REVISED_JSON_KEYS
+    extracted_text: str | None = None
+    for k in keys:
+        val = doc.get(k)
+        if isinstance(val, str) and val.strip():
+            extracted_text = val
+            break
+    if extracted_text is None and isinstance(doc.get("sentences"), list):
+        parts: list[str] = []
+        for s in doc["sentences"]:
+            if isinstance(s, str) and s.strip():
+                parts.append(s.strip())
+            elif isinstance(s, dict):
+                txt = s.get("revised") if role == "revised" else s.get("original")
+                txt = txt or s.get("text")
+                if isinstance(txt, str) and txt.strip():
+                    parts.append(txt.strip())
+        if parts:
+            extracted_text = " ".join(parts)
+
+    extracted_ledger: Any = None
+    if role == "revised":
+        for lk in LEDGER_JSON_KEYS:
+            val = doc.get(lk)
+            if isinstance(val, list) and val and all(isinstance(item, dict) for item in val):
+                # Only treat as edit ledger if entries look like sentence revisions
+                if any(("original" in item or "revised" in item) for item in val):
+                    extracted_ledger = val
+                    break
+
+    return (extracted_text if extracted_text is not None else raw), extracted_ledger, doc
+
+
+def load_text_input(path: Path, role: str = "revised") -> tuple[str, Any, dict[str, Any] | None]:
+    raw = path.read_text(encoding="utf-8-sig", errors="replace")
+    return extract_text_and_ledger_from_payload(raw, role=role, is_json_hint=(path.suffix.lower() == ".json"))
+
+
 def tokenize_document(raw: str, source_name: str = "manuscript") -> dict[str, Any]:
     masked, mapping = mask_protected(raw.replace("\r\n", "\n"))
     sentences: list[dict[str, Any]] = []
     acronyms: dict[str, dict[str, Any]] = {}
     sid = 0
     for p_idx, para in enumerate([p.strip() for p in re.split(r"\n\s*\n", masked) if p.strip()], start=1):
-        # Protect abbreviations before sentence split
         safe_para = ABBREV_RE.sub(lambda m: m.group(0).replace(".", "__DOT__"), para)
         safe_para = DECIMAL_RE.sub(lambda m: m.group(0).replace(".", "__DOT__"), safe_para)
         parts = re.split(r"(?<=[.!?。！？])\s+", safe_para)
@@ -202,8 +300,26 @@ def tokenize_document(raw: str, source_name: str = "manuscript") -> dict[str, An
     }
 
 
+def _split_fronted_subordinate(chunk: str) -> list[str]:
+    """Split a single fronted subordinate clause like 'Although X may reduce Y, Z stayed stable' into 2 clauses."""
+    stripped = chunk.strip()
+    if FRONTED_EN_SUBORD_RE.match(stripped):
+        m = FRONTED_EN_COMMA_RE.search(stripped)
+        if m:
+            left = stripped[: m.start()].strip(" \t,")
+            right = stripped[m.end() :].strip(" \t,")
+            if left and right:
+                return [left, right]
+    if FRONTED_ZH_SUBORD_RE.match(stripped) and "，" in stripped:
+        left, right = stripped.split("，", 1)
+        left, right = left.strip(), right.strip()
+        if left and right:
+            return [left, right]
+    return [stripped]
+
+
 def split_clauses(text: str) -> list[str]:
-    """Split text into clauses on ; . 。 ； , whereas/while/but/however ，但 ，而 while protecting decimals/abbreviations/math."""
+    """Split text into clauses across sentence/semicolon/subordinator boundaries while protecting decimals/abbrevs/math."""
     masked, mapping = mask_protected(text.replace("\r\n", "\n"))
     safe = ABBREV_RE.sub(lambda m: m.group(0).replace(".", "__DOT__"), masked)
     safe = DECIMAL_RE.sub(lambda m: m.group(0).replace(".", "__DOT__"), safe)
@@ -212,14 +328,57 @@ def split_clauses(text: str) -> list[str]:
         if line.startswith("#"):
             continue
         for chunk in CLAUSE_SPLIT_RE.split(line):
-            c = unmask_text(chunk.replace("__DOT__", ".").strip(" \t.;。；,"), mapping)
-            if c:
-                clauses.append(c)
+            for sub_chunk in _split_fronted_subordinate(chunk):
+                c = unmask_text(sub_chunk.replace("__DOT__", ".").strip(" \t.;。；,!?！？"), mapping)
+                if c:
+                    clauses.append(c)
     return clauses
 
 
 def _clause_tokens(clause: str) -> list[str]:
     return re.findall(r"[a-z0-9]+|[\u4e00-\u9fff]", clause.lower())
+
+
+def _stem_en(tok: str) -> str:
+    if len(tok) >= 6 and tok.endswith("ing"):
+        return tok[:-3]
+    if len(tok) >= 5 and tok.endswith("ied"):
+        return tok[:-3] + "y"
+    if len(tok) >= 5 and tok.endswith("ed"):
+        return tok[:-2] if tok[-3] != "e" else tok[:-1]
+    if len(tok) >= 5 and tok.endswith("es"):
+        return tok[:-2]
+    if len(tok) >= 4 and tok.endswith("s") and not tok.endswith("ss"):
+        return tok[:-1]
+    return tok
+
+
+def _content_words(clause: str) -> set[str]:
+    """Extract content-word set for Jaccard alignment (excluding hedges, negations, and stopwords)."""
+    clean = clause.lower()
+    for _, pat in HEDGE_PATTERNS:
+        clean = pat.sub(" ", clean)
+    clean = NEG_EN_RE.sub(" ", clean)
+    clean = NEG_ZH_RE.sub(" ", clean)
+    raw_toks = re.findall(r"[a-z0-9]+(?:\.[0-9]+)?%?|[\u4e00-\u9fff]", clean)
+    out: set[str] = set()
+    for tok in raw_toks:
+        if tok in CONTENT_STOPWORDS:
+            continue
+        if tok.isascii() and tok.isalpha():
+            stemmed = _stem_en(tok)
+            if stemmed not in CONTENT_STOPWORDS:
+                out.add(stemmed)
+        else:
+            out.add(tok)
+    return out
+
+
+def jaccard_overlap(a: set[str], b: set[str]) -> float:
+    if not a and not b:
+        return 0.0
+    union = a | b
+    return len(a & b) / len(union) if union else 0.0
 
 
 def _extract_clause_hedges(clause: str) -> Counter[str]:
@@ -244,29 +403,50 @@ def _extract_clause_negations(clause: str) -> Counter[str]:
     return cnt
 
 
-def align_clauses(orig_clauses: list[str], rev_clauses: list[str]) -> list[tuple[int, str, int, str]]:
-    """Align original and revised clauses (1-to-1 when counts match, else monotonic token-similarity alignment)."""
+def align_clauses(orig_clauses: list[str], rev_clauses: list[str]) -> list[dict[str, Any]]:
+    """Align original and revised clauses via content-word Jaccard overlap (handling legitimate reordering)."""
     if not orig_clauses or not rev_clauses:
         return []
-    if len(orig_clauses) == len(rev_clauses):
-        return [(i, orig_clauses[i], i, rev_clauses[i]) for i in range(len(orig_clauses))]
-    aligned: list[tuple[int, str, int, str]] = []
-    used_rev: set[int] = set()
-    for i, oc in enumerate(orig_clauses):
-        ot = _clause_tokens(oc)
-        best_j = -1
-        best_score = 0.0
-        for j, rc in enumerate(rev_clauses):
-            if j in used_rev:
-                continue
-            rt = _clause_tokens(rc)
-            sc = SequenceMatcher(None, ot, rt).ratio()
-            if sc > best_score:
-                best_score = sc
-                best_j = j
-        if best_j >= 0 and best_score >= 0.30:
-            used_rev.add(best_j)
-            aligned.append((i, oc, best_j, rev_clauses[best_j]))
+    orig_cw = [_content_words(c) for c in orig_clauses]
+    rev_cw = [_content_words(c) for c in rev_clauses]
+    orig_tok = [_clause_tokens(c) for c in orig_clauses]
+    rev_tok = [_clause_tokens(c) for c in rev_clauses]
+    same_len = len(orig_clauses) == len(rev_clauses)
+
+    candidates: list[tuple[float, float, int, int]] = []
+    for i in range(len(orig_clauses)):
+        for j in range(len(rev_clauses)):
+            jacc = jaccard_overlap(orig_cw[i], rev_cw[j])
+            seq = SequenceMatcher(None, orig_tok[i], rev_tok[j]).ratio()
+            score = 0.75 * jacc + 0.25 * seq
+            # Tiny positional tie-breaker only when lexical scores are virtually tied
+            if same_len and i == j:
+                score += 0.015
+            candidates.append((score, jacc, i, j))
+
+    candidates.sort(key=lambda x: (x[0], x[1]), reverse=True)
+    used_o: set[int] = set()
+    used_r: set[int] = set()
+    aligned: list[dict[str, Any]] = []
+    min_thresh = 0.0 if same_len else 0.25
+
+    for score, jacc, i, j in candidates:
+        if i in used_o or j in used_r:
+            continue
+        if not same_len and jacc < 0.20 and score < min_thresh:
+            continue
+        used_o.add(i)
+        used_r.add(j)
+        aligned.append({
+            "orig_idx": i,
+            "orig_text": orig_clauses[i],
+            "rev_idx": j,
+            "rev_text": rev_clauses[j],
+            "jaccard": round(jacc, 4),
+            "reordered": i != j,
+        })
+
+    aligned.sort(key=lambda item: item["orig_idx"])
     return aligned
 
 
@@ -317,7 +497,6 @@ def _check_glossary(original: str, revised: str, glossary: dict[str, Any] | None
             if co > 0 and cr < co:
                 errors.append(f"glossary_locked_term_lost: locked term {canon!r} dropped ({co} -> {cr}).")
 
-    # Also support flat {"locked": [...], "banned": {"bad": "good"}}
     for canon in (glossary.get("locked") or []):
         if isinstance(canon, str) and canon.strip():
             co, cr = low_o.count(canon.lower()), low_r.count(canon.lower())
@@ -332,7 +511,9 @@ def _check_glossary(original: str, revised: str, glossary: dict[str, Any] | None
 def _check_edit_ledger(revisions: Any, warnings: list[str]) -> int:
     if revisions is None:
         return 0
-    rows = revisions if isinstance(revisions, list) else (revisions.get("revision_table") or revisions.get("edits") or [])
+    rows = revisions if isinstance(revisions, list) else (
+        revisions.get("revision_table") or revisions.get("edit_ledger") or revisions.get("edits") or []
+    )
     if not isinstance(rows, list):
         warnings.append("incomplete_edit_ledger: revisions must be a JSON array of sentence-level edit objects.")
         return 0
@@ -345,7 +526,7 @@ def _check_edit_ledger(revisions: Any, warnings: list[str]) -> int:
             missing.append("original")
         if not str(row.get("revised") or "").strip():
             missing.append("revised")
-        if not str(row.get("category") or row.get("edit_type") or "").strip():
+        if not str(row.get("category") or row.get("edit_category") or row.get("edit_type") or "").strip():
             missing.append("category/edit_type")
         if not str(row.get("rationale") or row.get("reason") or "").strip():
             missing.append("rationale/reason")
@@ -387,49 +568,109 @@ def audit_polish(
             f"(original={dict(inv_o['negations'])}, revised={dict(inv_r['negations'])})"
         )
 
-    # 3. Clause-level hedge & negation migration detector
+    # 3. Smart lexical-Jaccard clause-level hedge & negation migration disambiguation
     orig_clauses = split_clauses(original)
     rev_clauses = split_clauses(revised)
     aligned = align_clauses(orig_clauses, rev_clauses)
+    clause_count_changed = len(orig_clauses) != len(rev_clauses)
+
     hedge_dropped_clauses: list[int] = []
     hedge_gained_clauses: list[int] = []
     neg_dropped_clauses: list[int] = []
     neg_gained_clauses: list[int] = []
+    reordered_preserved = 0
 
-    for oi, oc, ri, rc in aligned:
+    aligned_o = {a["orig_idx"] for a in aligned}
+    aligned_r = {a["rev_idx"] for a in aligned}
+
+    for item in aligned:
+        oi, oc = item["orig_idx"], item["orig_text"]
+        ri, rc = item["rev_idx"], item["rev_text"]
         ho = sum(_extract_clause_hedges(oc).values())
         hr = sum(_extract_clause_hedges(rc).values())
+        no = sum(_extract_clause_negations(oc).values())
+        nr = sum(_extract_clause_negations(rc).values())
+
+        if item["reordered"] and ho == hr and no == nr:
+            reordered_preserved += 1
+
         if ho > 0 and hr < ho:
             hedge_dropped_clauses.append(oi)
         if hr > ho:
             hedge_gained_clauses.append(ri)
 
-        no = sum(_extract_clause_negations(oc).values())
-        nr = sum(_extract_clause_negations(rc).values())
         if nr < no:
             neg_dropped_clauses.append(oi)
         elif nr > no:
             neg_gained_clauses.append(ri)
 
+    # Check unaligned clauses when clause counts differ (splits/merges)
+    unaligned_orig_hedges = sum(
+        sum(_extract_clause_hedges(orig_clauses[i]).values())
+        for i in range(len(orig_clauses))
+        if i not in aligned_o
+    )
+    unaligned_rev_hedges = sum(
+        sum(_extract_clause_hedges(rev_clauses[j]).values())
+        for j in range(len(rev_clauses))
+        if j not in aligned_r
+    )
+    unaligned_orig_negs = sum(
+        sum(_extract_clause_negations(orig_clauses[i]).values())
+        for i in range(len(orig_clauses))
+        if i not in aligned_o
+    )
+    unaligned_rev_negs = sum(
+        sum(_extract_clause_negations(rev_clauses[j]).values())
+        for j in range(len(rev_clauses))
+        if j not in aligned_r
+    )
+
     if hedge_dropped_clauses and hedge_gained_clauses:
-        errors.append(
-            f"clause_hedge_migration: hedge dropped in clause(s) {hedge_dropped_clauses} "
-            f"and migrated to clause(s) {hedge_gained_clauses} (silent scientific claim shift)"
+        if clause_count_changed:
+            warnings.append(
+                f"REVIEW_REQUIRED: clause_hedge_structure_changed (clause count {len(orig_clauses)} -> {len(rev_clauses)}; "
+                f"dropped={hedge_dropped_clauses}, gained={hedge_gained_clauses}; verify hedge scope; NEEDS-LLM)"
+            )
+        else:
+            errors.append(
+                f"clause_hedge_migration: hedge dropped in aligned clause(s) {hedge_dropped_clauses} "
+                f"and migrated to aligned clause(s) {hedge_gained_clauses} (silent scientific claim shift)"
+            )
+    elif clause_count_changed and (
+        (hedge_dropped_clauses and unaligned_rev_hedges > 0)
+        or (hedge_gained_clauses and unaligned_orig_hedges > 0)
+    ):
+        warnings.append(
+            f"REVIEW_REQUIRED: clause_hedge_structure_changed (clause count {len(orig_clauses)} -> {len(rev_clauses)}; "
+            f"merged/split clauses carry hedges; verify hedge attachment; NEEDS-LLM)"
         )
     elif hedge_dropped_clauses:
         for oi in hedge_dropped_clauses:
-            oc = orig_clauses[oi]
-            # Find matched revised clause
-            matched_rc = next((rc for o_idx, _, _, rc in aligned if o_idx == oi), "")
+            matched_rc = next((a["rev_text"] for a in aligned if a["orig_idx"] == oi), "")
             if sum(_extract_clause_hedges(matched_rc).values()) == 0:
                 warnings.append(
                     f"clause_hedge_dropped: clause {oi} lost all hedging markers (potential overstatement; NEEDS-LLM)"
                 )
 
     if neg_dropped_clauses and neg_gained_clauses:
-        errors.append(
-            f"clause_negation_migration: negation dropped in clause(s) {neg_dropped_clauses} "
-            f"and migrated to clause(s) {neg_gained_clauses}"
+        if clause_count_changed:
+            warnings.append(
+                f"REVIEW_REQUIRED: clause_negation_structure_changed (clause count {len(orig_clauses)} -> {len(rev_clauses)}; "
+                f"dropped={neg_dropped_clauses}, gained={neg_gained_clauses}; verify negation scope; NEEDS-LLM)"
+            )
+        else:
+            errors.append(
+                f"clause_negation_migration: negation dropped in aligned clause(s) {neg_dropped_clauses} "
+                f"and migrated to aligned clause(s) {neg_gained_clauses}"
+            )
+    elif clause_count_changed and (
+        (neg_dropped_clauses and unaligned_rev_negs > 0)
+        or (neg_gained_clauses and unaligned_orig_negs > 0)
+    ):
+        warnings.append(
+            f"REVIEW_REQUIRED: clause_negation_structure_changed (clause count {len(orig_clauses)} -> {len(rev_clauses)}; "
+            f"merged/split clauses carry negation; verify polarity scope; NEEDS-LLM)"
         )
 
     # 4. Symmetric stance fidelity (overstatement & silent weakening, respecting scientific whitelist)
@@ -444,7 +685,7 @@ def audit_polish(
             f"understatement_risk: hedges increased ({hedge_o} -> {hedge_r}) while strong verbs dropped ({strong_o} -> {strong_r}) (NEEDS-LLM)"
         )
 
-    # 5. AI hype clichés newly introduced
+    # 5. AI hype clichés newly introduced (EN + ZH)
     cliche_o = _count_patterns(original, AI_CLICHE_PATTERNS)
     cliche_r = _count_patterns(revised, AI_CLICHE_PATTERNS)
     new_cliches = [k for k, v in cliche_r.items() if v > cliche_o.get(k, 0)]
@@ -458,9 +699,10 @@ def audit_polish(
     if len(tok_o) >= 15 and sim < 0.35:
         warnings.append(f"excessive_rewrite: low token similarity ({sim:.2f} < 0.35); violates minimal-edit principle.")
 
-    # 7. Register-aware checks (journal | grant | abstract | response)
-    reg = (register or "").strip().lower()
-    if reg in {"journal", "grant", "abstract", "response"}:
+    # 7. Register-aware checks (journal | grant | abstract | rebuttal/response)
+    raw_reg = (register or "").strip().lower()
+    reg = "rebuttal" if raw_reg == "response" else raw_reg
+    if reg in {"journal", "grant", "abstract", "rebuttal"}:
         new_contractions = [m.group(0) for m in CONTRACTION_RE.finditer(revised)]
         if new_contractions:
             warnings.append(f"register_contraction ({reg}): avoid contractions in academic prose {sorted(set(new_contractions))}")
@@ -478,16 +720,15 @@ def audit_polish(
         if reg == "grant":
             if GRANT_FUTURE_RE.search(original) and strong_r > strong_o:
                 warnings.append("register_grant_tense_inflation: prospective grant aims must not be inflated into completed proven outcomes.")
-        if reg == "response":
+        if reg == "rebuttal":
             def_hits = [m.group(0) for m in DEFENSIVE_TONE_RE.finditer(revised)]
             if def_hits:
-                warnings.append(f"register_defensive_tone (response): non-diplomatic phrasing {sorted(set(def_hits))}")
+                warnings.append(f"register_defensive_tone (rebuttal): non-diplomatic phrasing {sorted(set(def_hits))}")
 
-        # Word/token count delta bound
         len_o, len_r = _visible_token_len(original), _visible_token_len(revised)
         if len_o >= 20:
             delta_ratio = abs(len_r - len_o) / len_o
-            max_delta = {"abstract": 0.25, "journal": 0.35, "grant": 0.35, "response": 0.40}[reg]
+            max_delta = {"abstract": 0.25, "journal": 0.35, "grant": 0.35, "rebuttal": 0.40}[reg]
             if delta_ratio > max_delta:
                 warnings.append(f"register_length_delta ({reg}): token length changed by {delta_ratio:.1%} (limit {max_delta:.0%})")
 
@@ -495,9 +736,13 @@ def audit_polish(
     _check_glossary(original, revised, glossary, errors)
 
     # 9. Sentence-level edit-ledger completeness
-    ledger_src = revisions if revisions is not None else (
-        result_doc.get("revision_table") if isinstance(result_doc, dict) and "revision_table" in result_doc else None
-    )
+    ledger_src = revisions
+    if ledger_src is None and isinstance(result_doc, dict):
+        for lk in LEDGER_JSON_KEYS:
+            if lk in result_doc and isinstance(result_doc[lk], list):
+                if any(isinstance(x, dict) and ("original" in x or "revised" in x) for x in result_doc[lk]):
+                    ledger_src = result_doc[lk]
+                    break
     ledger_count = _check_edit_ledger(ledger_src, warnings)
 
     # 10. Output contract quick check
@@ -515,6 +760,7 @@ def audit_polish(
         "register": reg or "neutral",
         "clause_count_original": len(orig_clauses),
         "clause_count_revised": len(rev_clauses),
+        "reordered_clauses_preserved": reordered_preserved,
         "ledger_entries_checked": ledger_count,
         "similarity_ratio": round(sim, 4),
         "error_count": len(errors),
@@ -533,7 +779,8 @@ def _exit_code_for(rep: dict[str, Any], strict: bool) -> int:
 
 
 def run_self_test() -> int:
-    """Adversarial self-test covering clause hedge migration, negation drop, units, 绝对误差 whitelist, AI clichés & --strict codes (0/1/2)."""
+    """Adversarial V4 self-test covering legitimate clause fronting, genuine hedge/negation swaps,
+    ambiguous clause-count splits/merges, direct JSON extraction, invariants, whitelist, clichés, and --strict 0/1/2."""
     # 1. Clean minimal edit -> strict exit 0
     orig = "The results may suggest that catalyst A improves yield by 12.5% at 350 °C (Fig. 2) [1]. It did not reduce selectivity."
     good = "The results may suggest that catalyst A improves the yield by 12.5% at 350 °C (Fig. 2) [1]. However, it did not reduce selectivity."
@@ -549,96 +796,147 @@ def run_self_test() -> int:
     assert r_ok["passed"] and r_ok["strict_passed"] and r_ok["meaning_check"] == "NEEDS-LLM", f"Expected clean pass: {r_ok}"
     assert _exit_code_for(r_ok, strict=True) == 0
 
-    # 2. Clause-level hedge migration (whole-paragraph count of 'may' stays 1 == 1!) -> strict exit 1
+    # 2. Legitimate syntactic clause fronting/reordering -> MUST PASS CLEANLY (0 errors, 0 warnings, exit 0)!
+    front_o = "Although Catalyst X may reduce side-products, conversion stayed stable at 85%."
+    front_r = "Conversion remained stable at 85%, although Catalyst X may reduce side-products."
+    r_front = audit_polish(front_o, front_r, register="journal")
+    assert r_front["passed"] and r_front["strict_passed"], f"False positive on legitimate clause fronting: {r_front}"
+    assert r_front["reordered_clauses_preserved"] == 2, f"Expected 2 reordered preserved clauses: {r_front}"
+    assert _exit_code_for(r_front, strict=True) == 0
+
+    # 3. Genuine Method A/B clause-level hedge swap -> MUST FAIL with ERROR: clause_hedge_migration (exit 1)!
     mig_o = "Method A may improve yield; Method B did not change selectivity."
     mig_r = "Method A improves yield; Method B may not change selectivity."
     r_mig = audit_polish(mig_o, mig_r)
     assert not r_mig["passed"] and any("clause_hedge_migration" in e for e in r_mig["errors"]), f"Clause hedge migration missed: {r_mig}"
     assert _exit_code_for(r_mig, strict=True) == 1
 
-    # 3. Negation drop -> strict exit 1
+    # 4. Genuine clause-level negation swap -> MUST FAIL with ERROR: clause_negation_migration (exit 1)!
+    nswap_o = "Catalyst A did not reduce yield; Catalyst B improved selectivity."
+    nswap_r = "Catalyst A reduced yield; Catalyst B did not improve selectivity."
+    r_nswap = audit_polish(nswap_o, nswap_r)
+    assert not r_nswap["passed"] and any("clause_negation_migration" in e for e in r_nswap["errors"]), f"Clause negation swap missed: {r_nswap}"
+    assert _exit_code_for(r_nswap, strict=True) == 1
+
+    # 5. Ambiguous clause-count merge/split -> REVIEW_REQUIRED warning (exit 2), NOT false ERROR (exit 1)!
+    amb_o = "Catalyst A may reduce fouling. Reactor pressure remained steady; temperature stayed at 350 °C."
+    amb_r = "Catalyst A reduced fouling; reactor pressure may remain steady at 350 °C."
+    r_amb = audit_polish(amb_o, amb_r)
+    assert r_amb["passed"] and any("REVIEW_REQUIRED" in w for w in r_amb["warnings"]), f"Ambiguous count change should warn REVIEW_REQUIRED, not ERROR: {r_amb}"
+    assert _exit_code_for(r_amb, strict=True) == 2
+
+    # 6. Negation drop -> strict exit 1
     neg_o = "Catalyst A did not reduce selectivity."
     neg_r = "Catalyst A reduced selectivity."
     r_neg = audit_polish(neg_o, neg_r)
     assert not r_neg["passed"] and any("negation_drift" in e for e in r_neg["errors"]), f"Negation drop missed: {r_neg}"
     assert _exit_code_for(r_neg, strict=True) == 1
 
-    # 4. Numeric & unit conservation catch (350 °C -> 350 K, 12.5% -> 15.0%) -> strict exit 1
-    unit_o = "We tested catalyst A at 350 °C with 12.5% conversion [1]."
+    # 7. Numeric, unit & citation conservation catch -> strict exit 1
+    unit_o = "We tested catalyst A at 350 °C with 12.5% conversion [1, 2]."
     unit_r = "We tested catalyst A at 350 K with 15.0% conversion [1]."
     r_unit = audit_polish(unit_o, unit_r)
-    assert not r_unit["passed"] and any("unit_drift" in e for e in r_unit["errors"]) and any("invariant_drift_numbers" in e for e in r_unit["errors"]), f"Unit/num drift missed: {r_unit}"
+    assert not r_unit["passed"]
+    assert any("unit_drift" in e for e in r_unit["errors"])
+    assert any("invariant_drift_numbers" in e for e in r_unit["errors"])
+    assert any("invariant_drift_bracket_cites" in e for e in r_unit["errors"])
     assert _exit_code_for(r_unit, strict=True) == 1
 
-    # 5. Chinese scientific whitelist exemption (绝对误差, 统计显著性, p < 0.05) -> 0 errors, 0 warnings, strict exit 0
+    # 8. EN + ZH scientific whitelist exemption -> 0 errors, 0 warnings, strict exit 0
     zh_o = "模型预测的绝对误差为 0.02 K，绝对温度保持在 300 K，差异具有统计显著性（p < 0.05）。"
     zh_r = "该模型预测的绝对误差为 0.02 K，绝对温度保持在 300 K，组间差异具有统计显著性（p < 0.05）。"
     r_zh = audit_polish(zh_o, zh_r)
-    assert r_zh["passed"] and r_zh["strict_passed"] and r_zh["warning_count"] == 0, f"Whitelist false positive: {r_zh}"
-    assert _exit_code_for(r_zh, strict=True) == 0
+    assert r_zh["passed"] and r_zh["strict_passed"] and r_zh["warning_count"] == 0, f"ZH whitelist false positive: {r_zh}"
 
-    # 6. AI cliché injection (no hard errors -> warning -> --strict exit code 2!)
+    en_wl_o = "The absolute error was 0.02 K with statistical significance (p < 0.05)."
+    en_wl_r = "The absolute error remained 0.02 K, showing statistical significance (p < 0.05)."
+    r_en_wl = audit_polish(en_wl_o, en_wl_r)
+    assert r_en_wl["passed"] and r_en_wl["strict_passed"], f"EN whitelist false positive: {r_en_wl}"
+
+    # 9. EN + ZH AI cliché injection -> warning -> --strict exit code 2
     cli_o = "This study examines catalyst stability over 50 h."
     cli_r = "This groundbreaking study delves into the ever-evolving tapestry of catalyst stability over 50 h."
     r_cli = audit_polish(cli_o, cli_r)
-    assert r_cli["passed"] and r_cli["warning_count"] >= 1 and any("ai_cliche_introduced" in w for w in r_cli["warnings"]), f"AI cliché missed: {r_cli}"
+    assert r_cli["passed"] and any("ai_cliche_introduced" in w for w in r_cli["warnings"]), f"AI cliché missed: {r_cli}"
     assert _exit_code_for(r_cli, strict=True) == 2
 
-    # ZH AI cliché check
     zh_cli_o = "本研究分析了钙钛矿薄膜的界面钝化机制。"
     zh_cli_r = "本研究毋庸置疑地分析了具有深远意义的钙钛矿薄膜界面钝化机制。"
     r_zh_cli = audit_polish(zh_cli_o, zh_cli_r)
     assert any("ai_cliche_introduced" in w for w in r_zh_cli["warnings"]) and _exit_code_for(r_zh_cli, strict=True) == 2
 
-    # 7. Register check (contraction in journal) & incomplete edit-ledger -> exit code 2 under --strict
+    # 10. Register check (journal contraction + rebuttal defensive tone) & incomplete edit-ledger -> exit code 2
     reg_o = "These values do not differ."
     reg_r = "These values don't differ."
     r_reg = audit_polish(reg_o, reg_r, register="journal", revisions=[{"original": reg_o, "revised": reg_r}])
     assert r_reg["passed"] and any("register_contraction" in w for w in r_reg["warnings"]) and any("incomplete_edit_ledger" in w for w in r_reg["warnings"])
     assert _exit_code_for(r_reg, strict=True) == 2
 
-    print("polish_auditor.py V3 self-test PASSED (clause migration, negation, units, whitelist, clichés, register & --strict 0/1/2 verified)")
+    reb_o = "We clarify the experimental protocol in Section 2."
+    reb_r = "The reviewer clearly misunderstood; we clarify the experimental protocol in Section 2."
+    r_reb = audit_polish(reb_o, reb_r, register="rebuttal")
+    assert r_reb["passed"] and any("register_defensive_tone" in w for w in r_reb["warnings"]) and _exit_code_for(r_reb, strict=True) == 2
+
+    # 11. Direct JSON result.json payload auto-extraction (revised text + edit ledger)
+    json_payload = json.dumps({
+        "case_id": "demo-v4",
+        "polished_text": front_r,
+        "revision_table": [
+            {
+                "sent_id": "S001", "original": front_o, "revised": front_r,
+                "category": "syntax", "rationale": "Fronted main clause for emphasis while keeping subordinate hedge intact.",
+                "meaning_preserved": True, "human_confirm": False,
+            }
+        ],
+    })
+    ext_txt, ext_ledger, ext_doc = extract_text_and_ledger_from_payload(json_payload, role="revised", is_json_hint=True)
+    assert ext_txt == front_r and isinstance(ext_ledger, list) and len(ext_ledger) == 1 and ext_doc is not None
+    r_json = audit_polish(front_o, ext_txt, register="journal", revisions=ext_ledger, result_doc=ext_doc)
+    assert r_json["passed"] and r_json["strict_passed"] and r_json["ledger_entries_checked"] == 1
+
+    print("polish_auditor.py V4 self-test PASSED (clause fronting, hedge/negation swaps, ambiguous counts, direct JSON, invariants, whitelist, clichés, 4 registers & --strict 0/1/2 verified)")
     return 0
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="Academic language polishing tokenizer & deterministic clause-aware auditor V3 (Writing-02).")
+    ap = argparse.ArgumentParser(description="Academic language polishing tokenizer & deterministic clause-aware auditor V4 (Writing-02).")
     sub = ap.add_subparsers(dest="cmd")
 
-    p_tok = sub.add_parser("tokenize", help="Tokenize manuscript into protected sentence units and extract acronyms")
+    p_tok = sub.add_parser("tokenize", help="Tokenize manuscript (plain text/Markdown/LaTeX/JSON) into protected sentence units and extract acronyms")
     p_tok.add_argument("--input", required=True)
     p_tok.add_argument("--out", required=True)
 
-    p_au = sub.add_parser("audit", help="Audit polished text against original for clause migration, invariants, clichés & register")
-    p_au.add_argument("--original", required=True)
-    p_au.add_argument("--revised", required=True)
+    p_au = sub.add_parser("audit", help="Audit polished text (plain text/MD/LaTeX or result.json) against original")
+    p_au.add_argument("--original", required=True, help="Original manuscript (text/MD/LaTeX/JSON)")
+    p_au.add_argument("--revised", required=True, help="Revised manuscript (text/MD/LaTeX or result.json with polished_text + revision_table)")
     p_au.add_argument("--glossary")
     p_au.add_argument("--revisions", help="Optional JSON file containing sentence-level edit ledger")
-    p_au.add_argument("--register", choices=["journal", "grant", "abstract", "response"], help="Target academic register")
+    p_au.add_argument("--register", choices=["journal", "grant", "abstract", "rebuttal", "response"], help="Target academic register")
     p_au.add_argument("--strict", action="store_true", help="Exit 1 on errors, 2 on warnings, 0 only when clean")
     p_au.add_argument("--case")
     p_au.add_argument("--result")
     p_au.add_argument("--report")
 
-    ap.add_argument("--self-test", action="store_true", help="Run built-in adversarial self-test")
+    ap.add_argument("--self-test", action="store_true", help="Run built-in adversarial V4 self-test")
     args = ap.parse_args()
 
     if args.self_test:
         return run_self_test()
     if args.cmd == "tokenize":
         inp = Path(args.input)
-        res = tokenize_document(inp.read_text(encoding="utf-8-sig", errors="replace"), inp.name)
+        raw_txt, _, _ = load_text_input(inp, role="original")
+        res = tokenize_document(raw_txt, inp.name)
         Path(args.out).parent.mkdir(parents=True, exist_ok=True)
         Path(args.out).write_text(json.dumps(res, ensure_ascii=False, indent=2), encoding="utf-8")
         print(f"Tokenized {res['sentence_count']} sentences and {len(res['acronyms'])} acronyms.")
         return 0
     if args.cmd == "audit":
-        o_txt = Path(args.original).read_text(encoding="utf-8-sig", errors="replace")
-        r_txt = Path(args.revised).read_text(encoding="utf-8-sig", errors="replace")
+        o_txt, _, _ = load_text_input(Path(args.original), role="original")
+        r_txt, auto_ledger, auto_result_doc = load_text_input(Path(args.revised), role="revised")
         gl = json.loads(Path(args.glossary).read_text(encoding="utf-8-sig")) if args.glossary and Path(args.glossary).exists() else None
-        rev_doc = json.loads(Path(args.revisions).read_text(encoding="utf-8-sig")) if args.revisions and Path(args.revisions).exists() else None
+        rev_doc = json.loads(Path(args.revisions).read_text(encoding="utf-8-sig")) if args.revisions and Path(args.revisions).exists() else auto_ledger
         c_doc = json.loads(Path(args.case).read_text(encoding="utf-8-sig")) if args.case and Path(args.case).exists() else None
-        res_doc = json.loads(Path(args.result).read_text(encoding="utf-8-sig")) if args.result and Path(args.result).exists() else None
+        res_doc = json.loads(Path(args.result).read_text(encoding="utf-8-sig")) if args.result and Path(args.result).exists() else auto_result_doc
         rep = audit_polish(o_txt, r_txt, gl, c_doc, res_doc, register=args.register, revisions=rev_doc)
         out = json.dumps(rep, ensure_ascii=False, indent=2)
         if args.report:

@@ -1,30 +1,38 @@
-# Reading-15: Literature Knowledge Graph Builder (`reading-literature-kg`)
+# Reading-15: Literature Knowledge Graph Builder (`reading-literature-kg` v4.0)
 
 Evidence-grounded, zero-dependency multi-paper scientific literature knowledge graph Skill designed for Harbor Reading-15 (`product-arena-10-760d1a0b`).
 
-## Architecture & Open-Source Synthesis
+## Architecture & V4 Breakthrough Upgrades
 
-Synthesizes proven graph-engineering mechanisms from `HKUDS/LightRAG` (two-pass extraction + gleaning, closed-world endpoints, self-loop rejection, offline integrity auditing), `microsoft/graphrag` (multi-document entity scoping & structured community/comparison reporting), and `Future-House/paper-qa` (strict verbatim evidence anchoring), adapted specifically for dual-paper JATS/JSON scientific corpora:
+Synthesizes proven graph-engineering mechanisms from `HKUDS/LightRAG`, `microsoft/graphrag`, and `Future-House/paper-qa`, engineered for minimal agent turn overhead and maximum grounding precision:
 
-- **Schema-Adaptive Corpus Ingestor (`kg_engine.py ingest`)**: Recursively parses `corpus-manifest.json`, `primary-material.json`, `secondary-material.json`, `material.json`, nested `sections -> paragraphs`, `body_paragraphs`, `blocks`, `chunks`, dict-keyed paragraphs, JATS XML (`<p>`, `<sec>`, `<abstract>`, `<caption>`), and `.md`/`.txt` fallbacks while enforcing strict per-paper metadata isolation (`source_id`, `doi`, `title`, `authors`, `license`, `sha256`).
-- **Entity-Mention Grounding & Integrity Auditor (`kg_engine.py audit`)**: Verifies verbatim quote anchoring, verifies that every node's `name` or at least one `alias` genuinely appears in its cited paragraph text (`unmentioned_hallucinated_node`), blocks fabricated PDF page locators on JATS-only corpora (`fabricated_pdf_page`), blocks Paper 1 → Paper 2 DOI/title/author leakage (`metadata_contamination`), blocks same-paper multi-format files claimed as cross-paper evidence, enforces closed-world edges (no self-loops or dangling endpoints), and verifies both `alignment_decisions` (`merge` + `do_not_merge`) and `>= 3` executed queries.
-- **5-Mode Deterministic Query Engine (`kg_engine.py query`)**: Supports `neighborhood`, `path` (BFS shortest evidence path), `compare` (cross-paper comparison grouped per `source_id` preserving distinct conditions/metrics), `verify_relation` (explicit `indeterminate` / `contradicted` reporting), and **`alias`** (returns `status: "ambiguous"` with candidate IDs and empty edges whenever an alias hits `>= 2` distinct unmerged nodes).
-- **Standards-Compliant Export & Contract Gate**: Exports GraphML (including node `source_ids` and edge `evidence_anchors`) + JSON, and validates `/app/output/result.json` recursively against `/input/case.json` via `verify_contract.py`.
+- **Direct-on-Output Flexible KG Extraction**: `align`, `query`, and `audit` accept EITHER standalone `kg.json` OR `/app/output/result.json` directly — auto-unwrapping `knowledge_graph`/`graph`/`kg`/root objects and normalizing common aliases (`nodes`/`entities`, `edges`/`relations`/`triples`, `alignment_decisions`/`alignments`/`entity_alignment`, `queries`/`query_results`). Eliminates multi-turn schema-rewriting tax.
+- **Smart Normalized Entity-Mention Grounding (`kg_engine.py audit`)**: Normalizes hyphens, punctuation, Greek symbols (`α↔alpha`, `β↔beta`, `μ↔mu`), subscripts/superscripts (`CO₂↔CO2`), English singular/plural forms, and paper-scope suffixes (`(Paper 1)`, `[primary]`):
+  - Substring match or `>= 75%` core content token overlap → **PASS**
+  - `50% <= overlap < 75%` → **`REVIEW_WARN: partial_mention_match`** (never hard-blocks valid normalized concept labels)
+  - `< 50%` overlap → **`HARD_ERROR: unmentioned_hallucinated_node`** (strictly blocks true hallucinations)
+- **1-Command Automatic Query Execution (`kg_engine.py query --auto --write-back`)**: Automatically executes 4 real deterministic, evidence-backed queries with zero manual `query_specs.json` friction:
+  - `Q1` (`compare`): Cross-paper comparison on the top shared/aligned concept across Paper 1 vs Paper 2 preserving distinct conditions & metrics
+  - `Q2` (`path`): Longest/most informative multi-hop evidence path (`Material`/`Method` → `Metric`/`Finding`)
+  - `Q3` (`neighborhood`): Highest-degree hub entity neighborhood with verbatim `evidence_quotes`
+  - `Q4` (`alias` or `verify_relation`): Explicit cross-paper homonym/ambiguity check (`status: "ambiguous"`) OR unsupported cross-paper relation probe (`status: "indeterminate"`)
+  - Custom `--queries <file>` supporting all 5 modes (`compare`, `path`, `neighborhood`, `verify_relation`, `alias`) remains fully supported.
+- **Preserved Core Invariants**: Schema-adaptive recursive ingestion (`corpus-manifest.json`, nested JSON, JATS XML, `.md`/`.txt`), strict Paper-1→Paper-2 DOI/title/author isolation (`metadata_contamination`), zero fabricated PDF page locators on JATS-only corpora (`fabricated_pdf_page`), same-paper multi-format duplicate guard (`duplicate_format_groups`), closed-world endpoints (zero self-loops/dangling edges), `merge` + `do_not_merge` alignment audit, rich GraphML (`source_ids` & `evidence_anchors`) + JSON export, and recursive Harbor `verify_contract.py`.
 
 ## Directory Layout
 
 ```text
 product-arena-10-760d1a0b/
-├── SKILL.md                                    # Agent entry point (contract-first bilingual SOP)
-├── README.md                                   # Architecture, usage & verification overview
+├── SKILL.md                                    # Agent entry point (V4 crisp 3-step direct pipeline)
+├── README.md                                   # Architecture, V4 upgrades & CLI overview
 ├── scripts/
-│   ├── kg_engine.py                            # Zero-dependency ingest/align/query/audit/export engine
+│   ├── kg_engine.py                            # Zero-dependency V4 ingest/align/query(--auto)/audit/export engine
 │   └── verify_contract.py                      # Recursive output_contract & case_id verifier
 ├── references/
 │   ├── field_checklist.md                      # Boundary-trap checklist (script vs LLM responsibilities)
 │   └── kg_schema_and_alignment_rules.md        # Ontology, alignment matrix, JATS provenance & incremental rules
 └── examples/
-    └── minimal_example.md                      # Synthetic 2-paper walkthrough (示例 — 非正式评测答案)
+    └── minimal_example.md                      # Synthetic 2-paper V4 walkthrough (示例 — 非正式评测答案)
 ```
 
 ## Dependencies & Self-Tests
@@ -36,22 +44,18 @@ product-arena-10-760d1a0b/
   python3 -B scripts/verify_contract.py --self-test
   ```
 
-## Quick CLI Reference
+## Quick 3-Step Direct CLI Reference
 
 ```bash
-# 1. Ingest multi-paper corpus with strict metadata isolation
+# Step 1: Ingest multi-paper corpus with strict metadata isolation
 python3 -B scripts/kg_engine.py ingest --input-dir /input --out /app/work/corpus_index.json
 
-# 2. Propose conservative cross-paper alignment candidates
-python3 -B scripts/kg_engine.py align --kg /app/work/kg_draft.json --corpus /app/work/corpus_index.json --out /app/work/alignment_candidates.json
+# Step 2: Run alignment check + 4 automatic deterministic queries directly on /app/output/result.json
+python3 -B scripts/kg_engine.py align --kg /app/output/result.json --corpus /app/work/corpus_index.json --out /app/work/alignment_candidates.json
+python3 -B scripts/kg_engine.py query --kg /app/output/result.json --auto --out /app/work/query_results.json --write-back
 
-# 3. Execute >= 3 deterministic graph queries (compare, path, neighborhood, verify_relation, alias)
-python3 -B scripts/kg_engine.py query --kg /app/work/kg_draft.json --queries /app/work/query_specs.json --out /app/work/query_results.json
-
-# 4. Run full-graph grounding & provenance audit + export GraphML/JSON
-python3 -B scripts/kg_engine.py audit --corpus /app/work/corpus_index.json --kg /app/work/kg_draft.json --case /input/case.json --out-graphml /app/output/knowledge_graph.graphml --out-json /app/output/knowledge_graph.json --report /app/work/audit_report.json
-
-# 5. Verify final /app/output/result.json against /input/case.json
+# Step 3: Full-graph grounding & provenance audit + GraphML/JSON export + Harbor contract gate
+python3 -B scripts/kg_engine.py audit --corpus /app/work/corpus_index.json --kg /app/output/result.json --case /input/case.json --out-graphml /app/output/knowledge_graph.graphml --out-json /app/output/knowledge_graph.json --report /app/work/audit_report.json
 python3 -B scripts/verify_contract.py /input/case.json /app/output/result.json
 ```
 

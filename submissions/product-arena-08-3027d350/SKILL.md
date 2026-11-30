@@ -1,116 +1,99 @@
 ---
 name: reading-pdf-parser
-description: "Parse scientific PDFs and academic documents into verifiable structured JSON and Markdown with guarded multi-column XY-Cut reading order, open/booktabs & whitespace table recovery, internal-text deduplication, selective OCR overlay on degraded/PUA/CID pages, visual page rendering, monotonic heading trees, formula-number pairing, and strict Harbor output_contract verification. Activate for 文献文档解析, PDF parsing, multi-column layout recovery, scientific table/formula extraction, scanned paper OCR, or Harbor Reading-01 cases."
+description: "Parse scientific PDFs and academic documents into verifiable structured JSON and Markdown with page-level native-text coverage reconciliation & missing-line auto-recovery (recovered_fallback), footnote/caption/equation-safe header-footer filtering, guarded multi-column XY-Cut reading order, open/booktabs & whitespace table recovery, internal-text deduplication, selective OCR overlay on degraded/PUA/CID pages, targeted visual page rendering, and Harbor output_contract verification. Activate for 文献文档解析, PDF parsing, multi-column layout recovery, scientific table/formula extraction, scanned paper OCR, or Harbor Reading-01 cases."
 ---
 
-# Reading-01｜科研文献文档解析 (`reading-pdf-parser` v3.0)
+# Reading-01｜科研文献文档解析 (`reading-pdf-parser` v4.0)
 
-## 1. 定位与触发边界 / Purpose & Scope
+## 1. 触发边界与四大工程红线 / Scope & Four Engineering Pillars
 
-- **何时触发 / Activate when**：需要将科研 PDF 或学术文档解析为可复核的结构化内容（阅读顺序重建、多栏/跨栏拆分、三线表/开放表/跨页表重建、章节层级树、公式与编号配对、页眉页脚隔离、扫描页或乱码页 OCR 恢复）。
-- **何时不触发 / Do NOT activate when**：仅针对已有干净纯文本做观点问答或文献综述，或要求“补全/猜测”损坏扫描件中客观不可读的内容。
+- **何时触发 / Activate when**：需要将科研 PDF 或学术文档解析为可溯源的结构化 JSON / Markdown（阅读顺序重建、多栏/跨栏拆分、三线表/开放表/跨页续表重建、章节层级树、公式与编号配对、页眉页脚安全隔离、扫描页或乱码页定向 OCR 恢复、逐页文本覆盖率核对防漏行）。
+- **何时不触发 / Do NOT activate when**：仅针对已有干净纯文本做观点问答，或要求凭空补全/猜测客观不可读的损坏扫描区域。
 
-### 四大核心工程目标 / Four Engineering Pillars
-1. **提得全（Complete & Clean）**：分离页眉/页脚/页码至 `marginalia[]`，对无文字层或 PUA/CID 乱码页自动触发定向 OCR 补全，不丢段、不把乱码当作正文。
-2. **排得对（Guarded Reading Order）**：采用**带稀疏双栏守卫的递归 XY-Cut**，仅在左右两栏均具多行、足够垂直跨度与清晰中缝时分栏，避免居中标题或左右短语被误拆。
-3. **拆得清（Tables, Hierarchy & Math）**：三层表格恢复（`pymupdf_find_tables` / `pdfplumber` → `booktabs_vector` 水平矢量线 → `whitespace_alignment` 空白列对齐）+ 表内正文块原子去重；严格单调章节层级（深度步进 ≤ +1）；公式编号配对与 LaTeX 平衡校验。
-4. **核得回（Verifiable Provenance）**：每段文本、表格、公式均带 `page`、`block_id`/`table_id` 与 `bbox`；OCR 替换乱码块时保留 `garbled_provenance` 原文证据；客观不可读处标注 `[UNREADABLE: pN bbox=...]` 并写入 `uncertainty`。
-
----
-
-## 2. 契约优先与预算纪律 / Contract-First & Budget Discipline
-
-> **Harbor 运行约束**：64 次模型请求 / 900 秒 / 每次回复 16,384 tokens；严禁依据文件名或标签臆测 PDF 内容，严禁编造缺失数值或未报告字段。
-
-1. **先读真实契约与输入**：读取 `/input/case.json`、`task.md`（或 `/input/task.md`）并列出 `/input/` 全部真实文件，确认 `case_id` 与 `output_contract` 的每一项字段、类型与枚举约束。
-2. **目录分工**：
-   - 中间探测、页面渲染与核验报告 → `/app/work/`
-   - 最终交付物 → `/app/output/result.json`（含 `case_id`、全部 `output_contract` 字段、`status`、`sources`、`uncertainty`、`change_records`）、`/app/output/document_structure.json`、`/app/output/parsed_document.md`。
-3. **早落盘（Early Honest Checkpoint）**：完成首轮确定性解析后（约 25–35% 预算内），立即写入首版合法 `/app/output/result.json`；再针对被标红的复杂表格、公式与 OCR 页做定向视觉核查与增量修补。
+严守四大核心工程红线：
+1. **提得全（Zero Silent Drops via Coverage Reconciliation + Safer Marginalia）**：
+   - 每次 `parse` 自动对全部原生文本页执行**逐页覆盖率核对**（`parsed_blocks + tables + marginalia` vs 原始原生文本非空白字符比 `coverage_ratio`）；凡 `coverage_ratio < 0.88` 自动记入 `low_coverage_pages[]`、列出精确 `missing_lines[]` 并默认追加 `block_type: "recovered_fallback"`（`needs_review: true`，含精确页码与 `bbox`），杜绝静默丢正文、图注或脚注。
+   - **安全页眉/页脚过滤**：仅隔离真正跨页复现的页眉/页脚或独立页码；凡含**脚注标记（`1`, `*`, `†`, `注：`）、图表题注（`Fig.`, `Table`, `图`, `表`）、公式编号 `(1)` 或正文断句续行**一律保护，绝不误删。
+2. **排得对（Guarded XY-Cut Reading Order）**：采用**带稀疏双栏守卫的递归 XY-Cut**，仅当左右两栏均有多行、足够垂直跨度且中缝清晰时才分栏，避免居中标题或左右短语被误拆。
+3. **拆得清（3-Tier Tables, Monotonic Headings & Math）**：三层表格恢复（`pymupdf_find_tables` / `pdfplumber` → `booktabs_vector` 水平矢量线 → `whitespace_alignment` 空白列对齐）+ 表内文本块原子去重；单调章节层级（深度步进 ≤ +1）；公式编号配对与 LaTeX 平衡校验。
+4. **核得回（Verifiable Provenance & Contract Adaptation）**：每块文本/表格/公式均带 `page` 与 `bbox`；OCR 覆盖乱码时保留 `garbled_provenance`；直接按 `/input/case.json` 的 `output_contract` 输出 `/app/output/result.json`，客观不可读处标注 `[UNREADABLE: pN bbox=...]` 并写入 `uncertainty`。
 
 ---
 
-## 3. 标准执行流水线 / End-to-End SOP
+## 2. 契约优先三步工作流 / 3-Step Contract-First SOP (64 req / 900s)
 
-> 详细 IR 字段阈值与现场边界核对规则见 `references/schema_and_rules.md` 与 `references/field_checklist.md`。
+> **核心纪律**：先读 `/input/case.json`（确认精确 `case_id` 与 `output_contract` 所需字段）及 `task.md`，并列出 `/input/` 全部真实文件；严禁臆测 PDF 内容或编造缺失数值；完成首轮解析后即落盘 `/app/output/result.json` 检查点，仅对标红存疑页做视觉核查。
 
 ### Step 1：探测后端能力与文档健康度 (`probe`)
 ```bash
-python3 /skills/weekly-skill/scripts/pdf_parser_toolkit.py probe \
+python3 -B /skills/weekly-skill/scripts/pdf_parser_toolkit.py probe \
   --input /input/<target.pdf> \
   --out /app/work/probe.json
 ```
-根据 `probe.json` 分流：
-- `is_encrypted == true` 或无法打开 → 直接设置 `status: "refused"` 或 `"unverifiable"`，写清原因至 `uncertainty`，绝不伪造文本。
-- `recommended_ocr_pages` 为空且 `chars_per_page >= 80` → 使用 `--mode native` 或 `--mode auto`。
-- 存在无文字层页或 PUA/CID 乱码页（`recommended_ocr_pages` 非空）→ 使用 `--mode auto`，必要时显式指定 `--ocr-pages`。
+按 `probe.json` 分流：
+- `is_encrypted == true` 或无法打开 → 直接在 `/app/output/result.json` 置 `status: "refused"` / `"unverifiable"` 并写清 `uncertainty`，零编造。
+- `recommended_ocr_pages` 为空且 `chars_per_page >= 80` → `--mode native` 或 `--mode auto`。
+- 存在无文字层页或 PUA/CID 乱码页（`recommended_ocr_pages` 非空）→ `--mode auto`（或显式指定 `--ocr-pages 1,3-5`）。
 
-### Step 2：确定性版面与结构解析 (`parse`)
+### Step 2：确定性解析 + 标红页定向视觉复核 (`parse` → targeted `render`)
 ```bash
-python3 /skills/weekly-skill/scripts/pdf_parser_toolkit.py parse \
+python3 -B /skills/weekly-skill/scripts/pdf_parser_toolkit.py parse \
   --input /input/<target.pdf> \
   --mode auto \
-  --out-json /app/output/document_structure.json \
+  --out-json /app/work/document_structure.json \
   --out-md /app/output/parsed_document.md
 ```
-若需对特定页面（如含扫描插表或乱码字体的第 1、3–5 页）强制执行非重叠 OCR 覆盖：
-```bash
-python3 /skills/weekly-skill/scripts/pdf_parser_toolkit.py parse \
-  --input /input/<target.pdf> \
-  --mode auto \
-  --ocr-pages 1,3-5 \
-  --ocr-dpi 240 \
-  --ocr-lang eng+chi_sim \
-  --out-json /app/output/document_structure.json \
-  --out-md /app/output/parsed_document.md
-```
-脚本自动执行：稀疏双栏守卫 XY-Cut 排序、页眉/页脚/页码隔离、booktabs/空白列开放表重建、表内文本块去重（覆盖率 ≥ 0.85）、仅在中心点不与健康原生块重叠处合入 OCR 行（保留 `garbled_provenance`）、连字与断词连字符修复、章节层级单调约束及公式配对。
+*(若需对特定页强制非重叠 OCR 覆盖，加 `--ocr-pages 1,3-5 --ocr-dpi 240 --ocr-lang eng+chi_sim`；若任务契约同时要求交付 IR，可将 `--out-json` 写至 `/app/output/document_structure.json`。)*
 
-### Step 3：早落盘 + 定向视觉复核 (`render`)
-1. 先依据 `document_structure.json` 与 `case.json` 的 `output_contract` 生成首版诚实的 `/app/output/result.json`。
-2. 仅对存疑页面（跨页续表 `continues_prev: true`、无框三线表合并单元格、复杂公式、OCR 低置信页）渲染高清 PNG 供视觉核对（详见 `references/field_checklist.md`）：
+解析完毕后，**立即检查 `document_structure.json` 中的四类标红信号**：
+1. `low_coverage_pages[]`（`coverage_ratio < 0.88` 及自动补回的 `recovered_fallback` 块，核对是否含被压平的脚注、题注或边栏表格单元格）；
+2. `tables[]` 中 `continues_prev: true` 的跨页续表或无框三线表；
+3. `quality_summary.garbled_blocks_remaining > 0` 或 `ocr_pages_applied` 涉及页；
+4. `equations[]` 中 `latex_balanced == false` 的复杂公式。
+
+**仅对上述被标红的存疑页**运行 `render` 渲染高清 PNG 进行视觉核对（节省预算，详见 [field_checklist.md](references/field_checklist.md)）：
 ```bash
-python3 /skills/weekly-skill/scripts/pdf_parser_toolkit.py render \
+python3 -B /skills/weekly-skill/scripts/pdf_parser_toolkit.py render \
   --input /input/<target.pdf> \
-  --pages 1,3 \
+  --pages <flagged_pages> \
   --dpi 180 \
   --out-dir /app/work/pages
 ```
-3. 核对负号、上下标、希腊字母、合并单元格空位与跨页续表行边界（不确定时默认保守不合并），将所有人工/视觉修订记入 `change_records`，客观无法辨认处标注 `[UNREADABLE: pN bbox=[...]]` 并写入 `uncertainty`。
+核对负号、上下标、希腊字母、合并单元格空位与跨页续表行边界；将所有修订记入 `change_records`，客观无法辨认处标注 `[UNREADABLE: pN bbox=[...]]` 并记入 `uncertainty`。
 
-### Step 4：双脚本自动验收 (`validate_output.py` + `verify_contract.py`)
+### Step 3：按契约落盘与双脚本自动验收 (`validate_output.py` + `verify_contract.py`)
+严格按照 `/input/case.json` 的 `output_contract` 字段组织并写入 `/app/output/result.json`（保留精确 `case_id`、`sources`、`uncertainty` 与 `change_records`）与 `/app/output/parsed_document.md`，随后运行双门禁校验（`--structure` 为可选项，未要求独立 IR 文件时可省略）：
 ```bash
-python3 /skills/weekly-skill/scripts/validate_output.py \
+python3 -B /skills/weekly-skill/scripts/validate_output.py \
   --case /input/case.json \
   --result /app/output/result.json \
-  --structure /app/output/document_structure.json \
+  --structure /app/work/document_structure.json \
   --report /app/work/audit_report.json
 
-python3 /skills/weekly-skill/scripts/verify_contract.py \
+python3 -B /skills/weekly-skill/scripts/verify_contract.py \
   /input/case.json \
   /app/output/result.json
 ```
-逐项修复任何 `ERROR` 并重跑，直至两个脚本均返回 `passed: true`（退出码 `0`）。
+逐项修复任何 `ERROR` 并重跑，直至两脚本均返回 `passed: true`（退出码 `0`）。
 
 ---
 
-## 4. 异常处理矩阵 / Failure & Edge-Case Handling
+## 3. 异常处理矩阵 / Failure & Edge-Case Handling
 
 | 异常情形 | 判定信号 | 强制处置动作 |
 |---|---|---|
 | 加密/损坏 PDF | `probe.is_encrypted == true` 或打开失败 | 置 `status: "refused"` / `"unverifiable"`，记录原因至 `uncertainty`，零编造。 |
-| 无文字层扫描页 | `native_chars < 80` | `parse --mode auto` 自动调用 OCR；若容器无 `tesseract`，`render` 截图视觉核对或在 `uncertainty` 标明页码范围并置 `partial`。 |
-| 字体 CMap 乱码 | `pua_cid_garbled` 或 `(cid:\d+)` | OCR 覆盖并保留 `garbled_provenance`，绝不把原乱码当作有效正文交付。 |
-| 开放式/图片型表格 | `find_tables` 漏检但存在横线或表题 | 依赖 `booktabs_vector` / `whitespace_alignment` 恢复并用 `render` 视觉复核；纯图且无法准确还原时记录表题+bbox 并入 `uncertainty`。 |
-| 跨页续表/跨栏断句 | `continues_prev: true` 或段尾无句末标点 | 保留原页码与 `bbox`，仅在结构明确时续接并在 `change_records` 留痕。 |
+| 某页原生文本疑似漏提 | `low_coverage_pages` 非空（`coverage_ratio < 0.88`） | 核查 `missing_lines` 与自动补回的 `recovered_fallback` 块，对该页运行 `render` 视觉核实并融入最终输出。 |
+| 无文字层扫描页 / 字体乱码 | `native_chars < 80` 或 `pua_cid_garbled` / `(cid:\d+)` | `parse --mode auto` 或 `--ocr-pages` 定向非重叠 OCR 覆盖并保留 `garbled_provenance`；无 `tesseract` 时 `render` 视觉复核或在 `uncertainty` 说明并置 `partial`。 |
+| 开放三线表 / 跨页续表 | `booktabs_vector` / `whitespace_alignment` / `continues_prev: true` | 对标红页运行 `render` 复核表头、空单元格与行边界，保守合并并在 `change_records` 留痕。 |
 
 ---
 
-## 5. 附带资源索引 / Bundled Resources
+## 4. 随附资源索引 / Bundled Resources
 
-- `scripts/pdf_parser_toolkit.py`：`probe` / `parse` / `render` 与 `--self-test` 确定性解析引擎。
-- `scripts/validate_output.py`：面向 Reading-01 的结构完整性、锚点覆盖、阅读顺序单调性与乱码诚实性审计器（`--self-test`）。
+- `scripts/pdf_parser_toolkit.py`：V4 `probe` / `parse` / `render` 与 `--self-test` 确定性解析引擎（含逐页覆盖率对账与安全页眉页脚过滤）。
+- `scripts/validate_output.py`：面向 Reading-01 的契约与溯源审计器（`--structure` 可选，直接适配任意 `output_contract`，含 `--self-test`）。
 - `scripts/verify_contract.py`：递归校验 `case_id` 类型/值及 `output_contract` 全字段规范（`--self-test`）。
-- `references/schema_and_rules.md`：完整 IR Schema、阈值规则与 QA 清单。
-- `references/field_checklist.md`：混合扫描页、稀疏双栏与无框三线表边界核对卡。
+- `references/schema_and_rules.md`：V4 IR Schema（含 `low_coverage_pages` 与 `recovered_fallback`）、阈值规则与 QA 清单。
+- `references/field_checklist.md`：覆盖率对账、脚注/题注保护、稀疏双栏与无框三线表现场核对卡。
 - `examples/minimal_example.md`：最小合成调用示例（**示例 — 非正式评测答案**）。

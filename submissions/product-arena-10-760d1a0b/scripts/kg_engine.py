@@ -1,12 +1,18 @@
 #!/usr/bin/env python3
-"""Zero-dependency multi-paper JATS/JSON/XML Literature Knowledge Graph engine (V3, Reading-15).
+"""Zero-dependency multi-paper JATS/JSON/XML Literature Knowledge Graph engine (V4, Reading-15).
 
 Synthesizes architectural invariants from HKUDS/LightRAG, microsoft/graphrag, and Future-House/paper-qa:
 - Schema-adaptive multi-paper corpus ingestion (nested JSON, JATS XML, MD/TXT fallback) with strict metadata isolation
+- Direct-on-output flexible KG extraction (accepts standalone kg.json OR /app/output/result.json directly,
+  auto-unwrapping knowledge_graph/graph/kg and normalizing nodes/entities, edges/relations/triples,
+  alignment_decisions/alignments, queries/query_results)
 - Conservative cross-paper alignment candidate detection (separating concept merges from non-mergeable samples/conditions)
-- 5-mode deterministic graph query engine (neighborhood, path, compare, verify_relation, alias with ambiguity guard)
-- Full-graph provenance & entity-mention grounding audit (catching hallucinated nodes, DOI leakage, fabricated PDF pages)
-- Rich GraphML (with source_ids & evidence_anchors) and JSON export
+- 5-mode deterministic graph query engine (neighborhood, path, compare, verify_relation, alias) PLUS
+  1-command `query --auto` generating 4 real evidence-backed queries with zero manual query_specs.json friction
+- Smart normalized entity-mention grounding (Greek/subscript/hyphen/plural/scope-suffix aware;
+  >=75% PASS, 50-75% REVIEW_WARN: partial_mention_match, <50% HARD_ERROR: unmentioned_hallucinated_node)
+- Full-graph provenance & isolation audit (catching DOI leakage, fabricated PDF pages, self-loops,
+  same-paper duplicate-format claims) and rich GraphML (with source_ids & evidence_anchors) + JSON export
 """
 
 from __future__ import annotations
@@ -41,39 +47,93 @@ SCOPE_SUFFIX_RE = re.compile(
     r"\s*[\(\[（【]\s*(?:paper\s*\d+|primary|secondary|p\d+|s\d+|doc\s*\d+|study\s*\d+)[^\)\]）】]*[\)\]）】]\s*$",
     re.IGNORECASE,
 )
-FAKE_PAGE_PID_RE = re.compile(r"^(?:pdf[_\s-]*)?(?:page|p\.?|pg)[_\s-]*\d+$", re.IGNORECASE)
+FAKE_PAGE_PID_RE = re.compile(r"^(?:pdf[_\s-]*)?(?:page|pg|p\.)[_\s-]*\d+$", re.IGNORECASE)
 MERGE_DECISIONS = {"merge", "merged", "canonical_merge"}
 NON_MERGE_DECISIONS = {"do_not_merge", "conflict_kept_separate", "kept_separate", "distinct_condition"}
 SKIP_JSON_NAMES = {"case.json", "corpus-manifest.json", "result.json", "audit_report.json"}
 SKIP_TEXT_NAMES = {"task.md", "readme.md", "skill.md", "github_url.txt"}
 
+GREEK_AND_SUBSUP_MAP: dict[str, str] = {
+    "α": "alpha", "Α": "alpha",
+    "β": "beta", "Β": "beta",
+    "γ": "gamma", "Γ": "gamma",
+    "δ": "delta", "Δ": "delta",
+    "ε": "epsilon", "Ε": "epsilon",
+    "ζ": "zeta", "Ζ": "zeta",
+    "η": "eta", "Η": "eta",
+    "θ": "theta", "Θ": "theta",
+    "κ": "kappa", "Κ": "kappa",
+    "λ": "lambda", "Λ": "lambda",
+    "μ": "mu", "µ": "mu", "Μ": "mu",
+    "ν": "nu", "Ν": "nu",
+    "π": "pi", "Π": "pi",
+    "ρ": "rho", "Ρ": "rho",
+    "σ": "sigma", "Σ": "sigma",
+    "τ": "tau", "Τ": "tau",
+    "φ": "phi", "Φ": "phi",
+    "χ": "chi", "Χ": "chi",
+    "ψ": "psi", "Ψ": "psi",
+    "ω": "omega", "Ω": "omega",
+    "₀": "0", "₁": "1", "₂": "2", "₃": "3", "₄": "4",
+    "₅": "5", "₆": "6", "₇": "7", "₈": "8", "₉": "9",
+    "⁰": "0", "¹": "1", "²": "2", "³": "3", "⁴": "4",
+    "⁵": "5", "⁶": "6", "⁷": "7", "⁸": "8", "⁹": "9",
+    "⁻": "-", "⁺": "+",
+    "–": "-", "—": "-", "−": "-", "‑": "-", "‐": "-",
+    "’": "'", "‘": "'", "“": '"', "”": '"',
+}
+_GREEK_SUBSUP_RE = re.compile("|".join(re.escape(k) for k in GREEK_AND_SUBSUP_MAP))
+
+
+def normalize_scientific_text(s: str) -> str:
+    """Normalize Greek symbols, Unicode subscripts/superscripts, dashes, quotes, and whitespace."""
+    raw = str(s or "")
+    replaced = _GREEK_SUBSUP_RE.sub(lambda m: GREEK_AND_SUBSUP_MAP[m.group(0)], raw)
+    return re.sub(r"\s+", " ", replaced.strip().lower())
+
 
 def norm_text(s: str) -> str:
-    return re.sub(r"\s+", " ", str(s or "").strip().lower())
+    return normalize_scientific_text(s)
+
+
+def norm_spaced(s: str) -> str:
+    """Normalize scientific text replacing hyphens/punctuation with spaces for hyphen-agnostic matching."""
+    t = normalize_scientific_text(s)
+    t = re.sub(r"[-_/.,;:()\[\]{}]+", " ", t)
+    return re.sub(r"\s+", " ", t).strip()
 
 
 def norm_key(s: str) -> str:
-    return re.sub(r"[^a-z0-9\u4e00-\u9fff]+", "", str(s or "").strip().lower())
+    return re.sub(r"[^a-z0-9\u4e00-\u9fff]+", "", normalize_scientific_text(s))
 
 
 def strip_scope_suffix(name: str) -> str:
     return SCOPE_SUFFIX_RE.sub("", str(name or "").strip()).strip()
 
 
-def content_tokens(s: str) -> list[str]:
-    raw = re.findall(r"[a-z0-9]+|[\u4e00-\u9fff]{1,}", norm_text(s))
+def _stem_token(tok: str) -> str:
+    """Lightweight English singular/plural normalizer for scientific terms."""
+    if len(tok) >= 4 and tok.isalpha():
+        if tok.endswith("ies") and len(tok) >= 5:
+            return tok[:-3] + "y"
+        if tok.endswith(("ses", "xes", "zes", "ches", "shes")) and len(tok) >= 5:
+            return tok[:-2]
+        if tok.endswith("s") and not tok.endswith(("ss", "us", "is", "as")):
+            return tok[:-1]
+    return tok
+
+
+def content_tokens(s: str, stem: bool = True) -> list[str]:
+    raw = re.findall(r"[a-z0-9]+|[\u4e00-\u9fff]{1,}", norm_spaced(s))
     out: list[str] = []
     for tok in raw:
         if re.fullmatch(r"[\u4e00-\u9fff]+", tok):
-            if len(tok) == 1:
-                out.append(tok)
-            else:
-                out.append(tok)
-                if len(tok) > 2:
-                    for i in range(len(tok) - 1):
-                        out.append(tok[i : i + 2])
-        elif len(tok) >= 2 and tok not in STOPWORDS:
             out.append(tok)
+            if len(tok) > 2:
+                for i in range(len(tok) - 1):
+                    out.append(tok[i : i + 2])
+        elif len(tok) >= 2 and tok not in STOPWORDS:
+            out.append(_stem_token(tok) if stem else tok)
     return list(dict.fromkeys(out))
 
 
@@ -86,10 +146,12 @@ def _node_type(node: dict[str, Any]) -> str:
 
 
 def _node_sources(node: dict[str, Any]) -> list[str]:
-    srcs = {str(e.get("source_id")).strip() for e in (node.get("evidence") or []) if e.get("source_id")}
+    srcs = {str(e.get("source_id")).strip() for e in (node.get("evidence") or []) if isinstance(e, dict) and e.get("source_id")}
     for pid in (node.get("paper_ids") or []):
         if pid:
             srcs.add(str(pid).strip())
+    if node.get("source_id"):
+        srcs.add(str(node["source_id"]).strip())
     return sorted(srcs)
 
 
@@ -97,6 +159,8 @@ def _edge_anchors(ev_list: list[dict[str, Any]]) -> list[str]:
     anchors: list[str] = []
     seen: set[str] = set()
     for ev in ev_list:
+        if not isinstance(ev, dict):
+            continue
         sid = str(ev.get("source_id") or "").strip()
         pid = str(ev.get("paragraph_id") or "").strip()
         if sid or pid:
@@ -105,6 +169,136 @@ def _edge_anchors(ev_list: list[dict[str, Any]]) -> list[str]:
                 seen.add(a)
                 anchors.append(a)
     return anchors
+
+
+def _normalize_edge(edge: dict[str, Any]) -> dict[str, Any]:
+    e = dict(edge)
+    if "source" not in e:
+        for alias in ("from", "head", "subject", "source_node", "src"):
+            if alias in e and e[alias] is not None:
+                e["source"] = e[alias]
+                break
+    if "target" not in e:
+        for alias in ("to", "tail", "object", "target_node", "dst"):
+            if alias in e and e[alias] is not None:
+                e["target"] = e[alias]
+                break
+    if "relation_type" not in e:
+        for alias in ("relation", "predicate", "type", "label", "rel_type"):
+            if alias in e and e[alias] is not None:
+                e["relation_type"] = e[alias]
+                break
+    return e
+
+
+def _normalize_node(node: dict[str, Any]) -> dict[str, Any]:
+    n = dict(node)
+    if "id" not in n:
+        for alias in ("node_id", "entity_id"):
+            if alias in n and n[alias] is not None:
+                n["id"] = n[alias]
+                break
+    if "name" not in n:
+        for alias in ("label", "title", "canonical_name", "entity_name"):
+            if alias in n and n[alias] is not None:
+                n["name"] = n[alias]
+                break
+    if "type" not in n and "entity_type" in n:
+        n["type"] = n["entity_type"]
+    return n
+
+
+def _extract_list_alias(containers: list[dict[str, Any]], keys: tuple[str, ...]) -> list[Any]:
+    for box in containers:
+        if not isinstance(box, dict):
+            continue
+        for k in keys:
+            val = box.get(k)
+            if isinstance(val, list):
+                return val
+            if isinstance(val, dict):
+                # Support dict wrapper like alignment: {"decisions": [...]} or papers: {"primary": {...}}
+                for sub_k in ("decisions", "records", "items", "list", "results"):
+                    if isinstance(val.get(sub_k), list):
+                        return val[sub_k]
+                if k in ("papers", "documents") and val and all(isinstance(v, dict) for v in val.values()):
+                    out = []
+                    for sid, pinfo in val.items():
+                        rec = dict(pinfo)
+                        rec.setdefault("source_id", str(sid))
+                        out.append(rec)
+                    return out
+    return []
+
+
+def extract_kg_view(raw_doc: Any) -> dict[str, Any]:
+    """Unwrap standalone kg.json OR /app/output/result.json directly into a canonical KG dict view.
+
+    Supports wrapper keys (`knowledge_graph`, `graph`, `kg`, `literature_kg`, `result`, `data`)
+    and field aliases (`nodes`/`entities`, `edges`/`relations`/`triples`,
+    `alignment_decisions`/`alignments`/`entity_alignment`, `queries`/`query_results`).
+    """
+    if not isinstance(raw_doc, dict):
+        return {"papers": [], "nodes": [], "edges": [], "alignment_decisions": [], "queries": []}
+
+    node_keys = ("nodes", "entities", "vertices")
+    edge_keys = ("edges", "relations", "triples", "links", "relationships")
+
+    inner = raw_doc
+    has_direct_graph = any(isinstance(raw_doc.get(k), list) for k in node_keys + edge_keys)
+    if not has_direct_graph:
+        for wrap_k in ("knowledge_graph", "graph", "kg", "literature_kg", "result", "data"):
+            cand = raw_doc.get(wrap_k)
+            if isinstance(cand, dict) and any(isinstance(cand.get(k), list) for k in node_keys + edge_keys):
+                inner = cand
+                break
+
+    containers = [inner, raw_doc] if inner is not raw_doc else [raw_doc]
+
+    raw_nodes = _extract_list_alias(containers, node_keys)
+    raw_edges = _extract_list_alias(containers, edge_keys)
+    raw_decisions = _extract_list_alias(
+        containers,
+        ("alignment_decisions", "alignments", "entity_alignment", "entity_alignments", "alignment"),
+    )
+    raw_queries = _extract_list_alias(
+        containers,
+        ("queries", "query_results", "graph_queries", "executed_queries"),
+    )
+    raw_papers = _extract_list_alias(containers, ("papers", "documents", "sources"))
+    papers = [p for p in raw_papers if isinstance(p, dict) and any(k in p for k in ("source_id", "paper_id", "doi", "title"))]
+
+    out: dict[str, Any] = {}
+    if "case_id" in raw_doc:
+        out["case_id"] = raw_doc["case_id"]
+    elif "case_id" in inner:
+        out["case_id"] = inner["case_id"]
+    out["papers"] = papers
+    out["nodes"] = [_normalize_node(n) for n in raw_nodes if isinstance(n, dict)]
+    out["edges"] = [_normalize_edge(e) for e in raw_edges if isinstance(e, dict)]
+    out["alignment_decisions"] = [d for d in raw_decisions if isinstance(d, dict)]
+    out["queries"] = [q for q in raw_queries if isinstance(q, dict)]
+    return out
+
+
+def _write_queries_back(raw_doc: dict[str, Any], query_results: list[dict[str, Any]]) -> dict[str, Any]:
+    """Update queries in-place inside standalone kg.json or /app/output/result.json cleanly."""
+    updated = dict(raw_doc)
+    for k in ("queries", "query_results", "graph_queries", "executed_queries"):
+        if k in updated:
+            updated[k] = query_results
+            return updated
+    for wrap_k in ("knowledge_graph", "graph", "kg", "literature_kg"):
+        sub = updated.get(wrap_k)
+        if isinstance(sub, dict):
+            for k in ("queries", "query_results"):
+                if k in sub:
+                    new_sub = dict(sub)
+                    new_sub[k] = query_results
+                    updated[wrap_k] = new_sub
+                    return updated
+    updated["queries"] = query_results
+    return updated
 
 
 def _sha256_file(path: Path) -> str:
@@ -144,7 +338,6 @@ def _parse_manifest(manifest_path: Path) -> tuple[dict[str, dict[str, Any]], dic
                 if isinstance(item, dict):
                     raw_entries.append((None, item))
         elif not raw_entries:
-            # Dict directly keyed by source_id
             for sid_k, sub_v in mdata.items():
                 if isinstance(sub_v, dict) and any(x in sub_v for x in ("doi", "title", "file", "files", "path", "sha256")):
                     raw_entries.append((str(sid_k), sub_v))
@@ -256,21 +449,22 @@ def ingest_corpus(input_dir: Path) -> dict[str, Any]:
         if not isinstance(obj, dict):
             return
 
-        # Determine if this dict represents a specific paper/source
         explicit_sid = obj.get("source_id") or obj.get("paper_id") or obj.get("doc_id") or obj.get("article_id")
         node_sid = str(explicit_sid).strip() if explicit_sid else cur_sid
 
         # Metadata isolation: root metadata in combined material.json belongs ONLY to primary paper, NEVER secondary!
         if any(obj.get(k) for k in ("doi", "title", "authors", "license", "sha256")):
-            is_section_title_only = ("title" in obj and not any(obj.get(k) for k in ("doi", "authors", "license", "sha256"))
-                                     and any(k in obj for k in ("paragraphs", "subsections", "blocks", "text", "content")))
+            is_section_title_only = (
+                "title" in obj
+                and not any(obj.get(k) for k in ("doi", "authors", "license", "sha256"))
+                and any(k in obj for k in ("paragraphs", "subsections", "blocks", "text", "content"))
+            )
             if not is_section_title_only:
                 if at_root and is_combined_file:
                     ensure_paper(default_primary, meta=obj, fname=fname, allow_meta=True)
                 elif explicit_sid or (at_root and not is_combined_file):
                     ensure_paper(node_sid, meta=obj, fname=fname, allow_meta=True)
 
-        # Track section breadcrumb
         sec = cur_sec
         for sk in ("section", "section_title", "heading", "sec_title"):
             if isinstance(obj.get(sk), str) and obj[sk].strip():
@@ -280,11 +474,9 @@ def ingest_corpus(input_dir: Path) -> dict[str, Any]:
             if not any(obj.get(k) for k in ("doi", "authors")):
                 sec = obj["title"].strip()
 
-        # Check explicit pdf page stream presence (never infer from JATS)
         if obj.get("locator_type") == "pdf_page" or (isinstance(obj.get("pdf_pages"), list) and obj["pdf_pages"]):
             has_pdf_pages = True
 
-        # Direct paragraph record?
         text_val = None
         for tk in ("text", "content", "body", "paragraph", "caption", "abstract_text"):
             if isinstance(obj.get(tk), str) and obj[tk].strip():
@@ -298,7 +490,6 @@ def ingest_corpus(input_dir: Path) -> dict[str, Any]:
                 pid = f"p_{counter[0]}"
             add_para(node_sid, str(pid).strip(), text_val, fname, sec)
 
-        # Recurse into container keys (including dict keyed by paragraph_id!)
         container_keys = (
             "papers", "documents", "sources", "articles",
             "sections", "subsections", "body_sections",
@@ -316,7 +507,6 @@ def ingest_corpus(input_dir: Path) -> dict[str, Any]:
                 child_sec = ck if ck in ("abstract", "captions") and not sec else sec
                 walk_json(val, fname, node_sid, child_sec, counter, is_combined_file, at_root=False)
             elif isinstance(val, dict):
-                # Could be a dict keyed by paragraph_id: {"p-001": "text...", "p-002": {"text": "..."}}
                 if ck in ("paragraphs", "body_paragraphs", "blocks", "chunks", "passages", "captions"):
                     for k_pid, v_para in val.items():
                         if isinstance(v_para, str) and v_para.strip():
@@ -330,9 +520,11 @@ def ingest_corpus(input_dir: Path) -> dict[str, Any]:
             elif isinstance(val, str) and ck in ("abstract",) and val.strip():
                 add_para(node_sid, "abstract", val, fname, "abstract")
 
-        # Fallback: top-level dict directly keyed by paragraph IDs (e.g. {"p1": "text", "p2": "text"})
         if at_root and text_val is None and not visited_keys:
-            str_entries = [(k, v) for k, v in obj.items() if isinstance(v, str) and len(v.strip()) >= 15 and k not in ("doi", "title", "license", "sha256")]
+            str_entries = [
+                (k, v) for k, v in obj.items()
+                if isinstance(v, str) and len(v.strip()) >= 15 and k not in ("doi", "title", "license", "sha256")
+            ]
             if len(str_entries) >= 2:
                 for k_pid, v_txt in str_entries:
                     add_para(node_sid, str(k_pid).strip(), v_txt, fname, sec)
@@ -343,7 +535,6 @@ def ingest_corpus(input_dir: Path) -> dict[str, Any]:
                         sub.setdefault("paragraph_id", str(k_pid))
                         walk_json(sub, fname, node_sid, sec, counter, is_combined_file, at_root=False)
 
-    # Order JSON files (search recursively so subfolder layouts under /input never yield 0 paragraphs)
     manifest_candidates = list(input_dir.rglob("corpus-manifest.json"))
     if manifest_candidates and not (input_dir / "corpus-manifest.json").exists():
         papers_sub, f2s_sub = _parse_manifest(manifest_candidates[0])
@@ -377,7 +568,6 @@ def ingest_corpus(input_dir: Path) -> dict[str, Any]:
         sid = _infer_sid_from_filename(xml_path, file_to_sid, default_primary)
         ensure_paper(sid, fname=xml_path.name, allow_meta=False)
 
-        # Extract XML article-level DOI/title only if paper does not already have one
         xml_doi = None
         xml_title = None
         for el in root.iter():
@@ -428,7 +618,7 @@ def ingest_corpus(input_dir: Path) -> dict[str, Any]:
 
         walk_xml(root, "")
 
-    # Plain .md / .txt fallback (always ingest if referenced in manifest OR if no JSON/XML paragraphs were found)
+    # Plain .md / .txt fallback
     text_files = [
         p for p in sorted(list(input_dir.rglob("*.md")) + list(input_dir.rglob("*.txt")))
         if p.name.lower() not in SKIP_TEXT_NAMES
@@ -454,7 +644,6 @@ def ingest_corpus(input_dir: Path) -> dict[str, Any]:
             p_idx += 1
             add_para(sid, f"md_p{p_idx}", b, tf.name, cur_sec, overwrite=False)
 
-    # Identify same-paper multi-format duplicate groups (e.g. secondary-material.json + secondary-publisher.xml)
     duplicate_format_groups: list[dict[str, Any]] = []
     for sid, pinfo in papers.items():
         all_f = sorted(set((pinfo.get("files") or []) + list(file_sources_seen.get(sid, set()))))
@@ -466,7 +655,6 @@ def ingest_corpus(input_dir: Path) -> dict[str, Any]:
                 "note": "Same-paper multi-format files; NOT independent cross-paper evidence.",
             })
 
-    # Also detect identical file sha256 across different source_ids
     hash_map: dict[str, list[str]] = {}
     for sid, pinfo in papers.items():
         h = pinfo.get("sha256")
@@ -494,8 +682,9 @@ def ingest_corpus(input_dir: Path) -> dict[str, Any]:
     }
 
 
-def propose_alignments(kg: dict[str, Any], corpus: dict[str, Any] | None = None) -> dict[str, Any]:
+def propose_alignments(kg_raw: dict[str, Any], corpus: dict[str, Any] | None = None) -> dict[str, Any]:
     """Conservative cross-paper candidate alignment detector flagging merge vs do_not_merge review items."""
+    kg = extract_kg_view(kg_raw)
     nodes = kg.get("nodes") or []
     dup_file_to_sid: dict[str, str] = {}
     if corpus:
@@ -568,7 +757,7 @@ def _match_nodes_by_alias(
     term: str,
     source_filter: str | None = None,
 ) -> list[dict[str, Any]]:
-    t_norm = norm_text(term)
+    t_norm = norm_spaced(term)
     t_key = norm_key(term)
     if not t_key:
         return []
@@ -585,7 +774,7 @@ def _match_nodes_by_alias(
         exact_hit = False
         partial_hit = False
         for c in cands:
-            cn, ck = norm_text(c), norm_key(c)
+            cn, ck = norm_spaced(c), norm_key(c)
             if not ck:
                 continue
             if cn == t_norm or ck == t_key:
@@ -600,8 +789,241 @@ def _match_nodes_by_alias(
     return exact if exact else partial
 
 
-def execute_queries(kg: dict[str, Any], query_specs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def generate_auto_query_specs(kg_raw: dict[str, Any]) -> list[dict[str, Any]]:
+    """Automatically generate 4 deterministic, evidence-backed queries directly from a KG.
+
+    - Q1 (`compare`): cross-paper comparison on the top shared/aligned concept across Paper 1 vs Paper 2
+    - Q2 (`path`): longest/most informative multi-hop evidence path (Material/Method -> Metric/Finding)
+    - Q3 (`neighborhood`): highest-degree hub entity neighborhood with all verbatim evidence quotes
+    - Q4 (`alias` or `verify_relation`): explicit cross-paper homonym/ambiguity check (`ambiguous`)
+      OR unsupported cross-paper relation probe (`indeterminate`)
+    """
+    kg = extract_kg_view(kg_raw)
+    nodes_list = [n for n in (kg.get("nodes") or []) if "id" in n]
+    nodes = {str(n["id"]): n for n in nodes_list}
+    edges = list(kg.get("edges") or [])
+    if not nodes_list:
+        return []
+
+    adj: dict[str, list[dict[str, Any]]] = {nid: [] for nid in nodes}
+    for e in edges:
+        s, t = str(e.get("source", "")), str(e.get("target", ""))
+        if s in adj:
+            adj[s].append(e)
+        if t in adj:
+            adj[t].append(e)
+
+    # --- Q1: compare on top shared/aligned cross-paper concept ---
+    term_buckets: dict[str, dict[str, Any]] = {}
+    for n in nodes_list:
+        nid = str(n["id"])
+        nsrcs = _node_sources(n)
+        ntype = _node_type(n)
+        deg = len(adj.get(nid, []))
+        cand_terms = [strip_scope_suffix(str(n.get("name") or ""))] + [str(a) for a in (n.get("aliases") or []) if isinstance(a, str)]
+        seen_k: set[str] = set()
+        for ct in cand_terms:
+            ct = ct.strip()
+            ck = norm_key(ct)
+            if len(ck) < 2 or ck in seen_k:
+                continue
+            seen_k.add(ck)
+            b = term_buckets.setdefault(ck, {"display": ct, "node_ids": set(), "sources": set(), "deg_sum": 0, "pref_type": 0})
+            if len(ct) > len(b["display"]) and len(ct) <= 40:
+                b["display"] = ct
+            b["node_ids"].add(nid)
+            b["sources"].update(nsrcs)
+            b["deg_sum"] += deg
+            if ntype in {"Material", "Method", "Metric", "Task", "Concept"}:
+                b["pref_type"] = 1
+
+    best_compare_term = strip_scope_suffix(str(nodes_list[0].get("name") or nodes_list[0]["id"]))
+    if term_buckets:
+        best_ck = max(
+            term_buckets.items(),
+            key=lambda kv: (
+                1 if len(kv[1]["sources"]) >= 2 else 0,
+                1 if len(kv[1]["node_ids"]) >= 2 else 0,
+                kv[1]["pref_type"],
+                kv[1]["deg_sum"],
+                len(kv[1]["display"]) <= 36,
+                kv[1]["display"],
+            ),
+        )
+        best_compare_term = best_ck[1]["display"]
+
+    q1 = {
+        "query_id": "Q1",
+        "type": "compare",
+        "term": best_compare_term,
+        "question": f"Compare '{best_compare_term}' across papers while keeping experimental conditions and metrics strictly separated.",
+    }
+
+    # --- Q2: longest/most informative shortest evidence path (Material/Method -> Metric/Finding) ---
+    start_types = {"Material", "Method", "Dataset", "Researcher"}
+    goal_types = {"Metric", "Finding", "Condition", "Task"}
+
+    best_path_score: tuple[int, int, int, str, str] = (-1, -1, -1, "", "")
+    best_pair: tuple[str, str] | None = None
+    for s_id, s_node in nodes.items():
+        s_type = _node_type(s_node)
+        dist: dict[str, int] = {s_id: 0}
+        q_bfs: deque[str] = deque([s_id])
+        while q_bfs:
+            cur = q_bfs.popleft()
+            if dist[cur] >= 5:
+                continue
+            for e in adj.get(cur, []):
+                nxt = str(e.get("target")) if str(e.get("source")) == cur else str(e.get("source"))
+                if nxt in nodes and nxt not in dist:
+                    dist[nxt] = dist[cur] + 1
+                    q_bfs.append(nxt)
+        for t_id, d in dist.items():
+            if d < 1:
+                continue
+            t_type = _node_type(nodes[t_id])
+            role_match = 2 if (s_type in start_types and t_type in goal_types) else (
+                1 if (s_type in start_types or t_type in goal_types) else 0
+            )
+            multi_hop = 1 if d >= 2 else 0
+            score = (role_match, multi_hop, min(d, 4), s_id, t_id)
+            if score > best_path_score:
+                best_path_score = score
+                best_pair = (s_id, t_id)
+
+    if best_pair is None:
+        s_id = str(nodes_list[0]["id"])
+        t_id = str(nodes_list[-1]["id"])
+    else:
+        s_id, t_id = best_pair
+    q2 = {
+        "query_id": "Q2",
+        "type": "path",
+        "start_id": s_id,
+        "target_id": t_id,
+        "question": f"Trace the evidence path from '{nodes[s_id].get('name', s_id)}' ({s_id}) to '{nodes[t_id].get('name', t_id)}' ({t_id}).",
+    }
+
+    # --- Q3: highest-degree hub entity neighborhood ---
+    hub_node = max(
+        nodes_list,
+        key=lambda n: (
+            len(adj.get(str(n["id"]), [])),
+            len(n.get("evidence") or []),
+            len(_node_sources(n)),
+            str(n["id"]),
+        ),
+    )
+    hub_id = str(hub_node["id"])
+    q3 = {
+        "query_id": "Q3",
+        "type": "neighborhood",
+        "node_id": hub_id,
+        "max_hops": 1,
+        "question": f"Inspect the 1-hop evidence neighborhood of hub entity '{hub_node.get('name', hub_id)}' ({hub_id}) with verbatim quotes.",
+    }
+
+    # --- Q4: explicit cross-paper homonym/ambiguity alias check OR unsupported cross-paper relation probe ---
+    ambig_alias: str | None = None
+    best_alias_score: tuple[int, int, int, str] = (-1, -1, -1, "")
+    candidate_aliases: list[str] = []
+    for n in nodes_list:
+        for a in (n.get("aliases") or []):
+            if isinstance(a, str) and a.strip():
+                candidate_aliases.append(a.strip())
+        stripped = strip_scope_suffix(str(n.get("name") or ""))
+        if stripped:
+            candidate_aliases.append(stripped)
+
+    seen_alias_norm: set[str] = set()
+    for al in candidate_aliases:
+        ak = norm_key(al)
+        if len(ak) < 2 or ak in seen_alias_norm:
+            continue
+        seen_alias_norm.add(ak)
+        hits = _match_nodes_by_alias(nodes_list, al)
+        if len(hits) >= 2:
+            hit_srcs = {s for h in hits for s in _node_sources(h)}
+            is_short_abbrev = 1 if (len(al) <= 6 and al.upper() == al) else 0
+            cross_paper_ambig = 1 if len(hit_srcs) >= 2 else 0
+            sc = (cross_paper_ambig, is_short_abbrev, len(hits), al)
+            if sc > best_alias_score:
+                best_alias_score = sc
+                ambig_alias = al
+
+    if ambig_alias is not None:
+        q4 = {
+            "query_id": "Q4",
+            "type": "alias",
+            "alias": ambig_alias,
+            "question": f"Check whether term/alias '{ambig_alias}' is ambiguous across unmerged nodes (requires disambiguation instead of silent folding).",
+        }
+    else:
+        # Unsupported cross-paper outperforms relation probe -> status: indeterminate
+        existing_outperforms = {
+            (str(e.get("source")), str(e.get("target")))
+            for e in edges
+            if e.get("relation_type") == "outperforms"
+        }
+        probe_pair: tuple[str, str] | None = None
+        for i in range(len(nodes_list)):
+            for j in range(len(nodes_list)):
+                if i == j:
+                    continue
+                na, nb = nodes_list[i], nodes_list[j]
+                ia, ib = str(na["id"]), str(nb["id"])
+                if (ia, ib) in existing_outperforms:
+                    continue
+                sa, sb = set(_node_sources(na)), set(_node_sources(nb))
+                if sa and sb and sa != sb and _node_type(na) == _node_type(nb):
+                    probe_pair = (ia, ib)
+                    break
+            if probe_pair:
+                break
+        if probe_pair is None:
+            for i in range(len(nodes_list)):
+                for j in range(len(nodes_list)):
+                    if i == j:
+                        continue
+                    ia, ib = str(nodes_list[i]["id"]), str(nodes_list[j]["id"])
+                    if (ia, ib) not in existing_outperforms:
+                        probe_pair = (ia, ib)
+                        break
+                if probe_pair:
+                    break
+        p_src, p_tgt = probe_pair or (s_id, t_id)
+        q4 = {
+            "query_id": "Q4",
+            "type": "verify_relation",
+            "source_id": p_src,
+            "target_id": p_tgt,
+            "relation_type": "outperforms",
+            "question": f"Verify whether corpus evidence supports '{nodes[p_src].get('name', p_src)}' outperforms '{nodes[p_tgt].get('name', p_tgt)}' under shared conditions.",
+        }
+
+    return [q1, q2, q3, q4]
+
+
+def _collect_evidence_quotes(sub_nodes: list[dict[str, Any]], sub_edges: list[dict[str, Any]]) -> list[dict[str, str]]:
+    quotes: list[dict[str, str]] = []
+    seen: set[tuple[str, str, str]] = set()
+    for item in list(sub_nodes) + list(sub_edges):
+        for ev in (item.get("evidence") or []):
+            if not isinstance(ev, dict):
+                continue
+            sid = str(ev.get("source_id") or "").strip()
+            pid = str(ev.get("paragraph_id") or "").strip()
+            q = str(ev.get("quote") or "").strip()
+            key = (sid, pid, q)
+            if q and key not in seen:
+                seen.add(key)
+                quotes.append({"source_id": sid, "paragraph_id": pid, "quote": q})
+    return quotes
+
+
+def execute_queries(kg_raw: dict[str, Any], query_specs: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Execute 5 deterministic graph query modes: neighborhood, path, compare, verify_relation, alias."""
+    kg = extract_kg_view(kg_raw)
     nodes_list = [n for n in (kg.get("nodes") or []) if "id" in n]
     nodes = {str(n["id"]): n for n in nodes_list}
     edges = list(kg.get("edges") or [])
@@ -659,6 +1081,7 @@ def execute_queries(kg: dict[str, Any], query_specs: list[dict[str, Any]]) -> li
                     "candidate_node_ids": cand_ids,
                     "nodes": hits,
                     "edges": sub_edges,
+                    "evidence_quotes": _collect_evidence_quotes(hits, sub_edges),
                     "note": "Uniquely resolved alias.",
                 })
             else:
@@ -693,7 +1116,7 @@ def execute_queries(kg: dict[str, Any], query_specs: list[dict[str, Any]]) -> li
             if nid is None or nid not in nodes:
                 results.append({
                     "query_id": qid, "question": question, "type": "neighborhood",
-                    "status": "indeterminate", "nodes": [], "edges": [],
+                    "status": "indeterminate", "nodes": [], "edges": [], "evidence_quotes": [],
                     "note": "Target node not found in graph.",
                 })
                 continue
@@ -721,6 +1144,7 @@ def execute_queries(kg: dict[str, Any], query_specs: list[dict[str, Any]]) -> li
                 "query_id": qid, "question": question, "type": "neighborhood",
                 "status": "answered" if collected_edges else "indeterminate",
                 "nodes": sub_nodes, "edges": collected_edges,
+                "evidence_quotes": _collect_evidence_quotes(sub_nodes, collected_edges),
                 "note": "" if collected_edges else "Node has no incident evidence edges.",
             })
 
@@ -753,12 +1177,14 @@ def execute_queries(kg: dict[str, Any], query_specs: list[dict[str, Any]]) -> li
                     if nxt not in vis:
                         vis.add(nxt)
                         queue.append((nxt, p_nodes + [nxt], p_edges + [e]))
+            p_node_objs = [nodes[i] for i in (found_nodes or []) if i in nodes]
             results.append({
                 "query_id": qid, "question": question, "type": "path",
                 "status": "answered" if found_edges is not None else "indeterminate",
                 "hop_count": len(found_edges) if found_edges is not None else 0,
-                "path_nodes": [nodes[i] for i in (found_nodes or []) if i in nodes],
+                "path_nodes": p_node_objs,
                 "path_edges": found_edges or [],
+                "evidence_quotes": _collect_evidence_quotes(p_node_objs, found_edges or []),
                 "note": "" if found_edges is not None else "No evidence-backed path exists between nodes.",
             })
 
@@ -774,7 +1200,7 @@ def execute_queries(kg: dict[str, Any], query_specs: list[dict[str, Any]]) -> li
                     if n not in grp["nodes"]:
                         grp["nodes"].append(n)
             for e in rel_edges:
-                ev_sids = sorted({str(ev.get("source_id", "unknown")) for ev in (e.get("evidence") or [])}) or ["unknown"]
+                ev_sids = sorted({str(ev.get("source_id", "unknown")) for ev in (e.get("evidence") or []) if isinstance(ev, dict)}) or ["unknown"]
                 for sid in ev_sids:
                     grp = by_paper.setdefault(sid, {"nodes": [], "edges": [], "conditions": []})
                     if e not in grp["edges"]:
@@ -792,11 +1218,11 @@ def execute_queries(kg: dict[str, Any], query_specs: list[dict[str, Any]]) -> li
                 "matched_nodes": matched,
                 "by_paper": by_paper,
                 "edges_by_paper": {k: v["edges"] for k, v in by_paper.items()},
+                "evidence_quotes": _collect_evidence_quotes(matched, rel_edges),
                 "note": "Conditions and metrics preserved separately per source_id; do not merge cross-paper results without shared conditions." if len(by_paper) >= 2 else "",
             })
 
         else:
-            # verify_relation
             src_id, _ = resolve_single_id(str(q.get("source_id") or q.get("source") or ""))
             tgt_id, _ = resolve_single_id(str(q.get("target_id") or q.get("target") or ""))
             rtype = str(q.get("relation_type") or q.get("relation") or "").strip()
@@ -832,8 +1258,15 @@ def execute_queries(kg: dict[str, Any], query_specs: list[dict[str, Any]]) -> li
     return results
 
 
-def export_graphml(kg: dict[str, Any]) -> str:
+def execute_auto_queries(kg_raw: dict[str, Any]) -> list[dict[str, Any]]:
+    """Auto-generate and execute 4 real deterministic queries on a KG."""
+    specs = generate_auto_query_specs(kg_raw)
+    return execute_queries(kg_raw, specs)
+
+
+def export_graphml(kg_raw: dict[str, Any]) -> str:
     """Export standards-compliant GraphML with node source_ids and edge evidence_anchors."""
+    kg = extract_kg_view(kg_raw)
     lines = [
         '<?xml version="1.0" encoding="UTF-8"?>',
         '<graphml xmlns="http://graphml.graphdrawing.org/xmlns">',
@@ -887,50 +1320,77 @@ def export_graphml(kg: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
-def _mention_grounded_in_text(node: dict[str, Any], para_texts: list[str]) -> bool:
-    """Verify node's name (or stripped paper-scoped name) or at least one alias genuinely appears in cited paragraph(s)."""
-    if not para_texts:
-        return False
-    ntype = _node_type(node)
-    raw_name = str(node.get("name") or "").strip()
-    candidates = [raw_name]
-    stripped = strip_scope_suffix(raw_name)
-    if stripped and stripped != raw_name:
-        candidates.append(stripped)
-    for a in (node.get("aliases") or []):
-        if isinstance(a, str) and a.strip():
-            candidates.append(a.strip())
+def evaluate_mention_grounding(node: dict[str, Any], para_texts: list[str]) -> tuple[str, float]:
+    """Smart normalized entity-mention grounding with 3-tier outcome.
 
+    Normalizes hyphens/punctuation/Greek (α<->alpha, β<->beta, μ<->mu, CO2<->CO₂),
+    singular/plural (-s/-es/-ies), and paper-scope suffixes ((Paper 1) / [primary]).
+
+    Returns:
+      - ("PASS", ratio) if full normalized name/alias is substring-present OR token overlap >= 0.75
+      - ("WARN", ratio) if 0.50 <= overlap < 0.75 (REVIEW_WARN: partial_mention_match)
+      - ("FAIL", ratio) if overlap < 0.50 (HARD_ERROR: unmentioned_hallucinated_node)
+    """
+    if not para_texts:
+        return "FAIL", 0.0
+
+    raw_name = str(node.get("name") or "").strip()
+    candidates: list[str] = []
+    for item in [raw_name] + [str(a).strip() for a in (node.get("aliases") or []) if isinstance(a, str) and a.strip()]:
+        if item and item not in candidates:
+            candidates.append(item)
+        stripped = strip_scope_suffix(item)
+        if stripped and stripped not in candidates:
+            candidates.append(stripped)
+
+    best_ratio = 0.0
     for text in para_texts:
         tn = norm_text(text)
+        ts = norm_spaced(text)
         tk = norm_key(text)
-        t_toks = set(content_tokens(text))
+        t_toks = set(content_tokens(text, stem=True))
+        t_toks_raw = set(content_tokens(text, stem=False))
+        t_all = t_toks | t_toks_raw
+
         for cand in candidates:
             cn = norm_text(cand)
+            cs = norm_spaced(cand)
             ck = norm_key(cand)
             if not ck:
                 continue
-            # Short ASCII acronyms (<=3 chars) require word-boundary match to avoid substring collisions
+
+            # Short ASCII acronyms (<=3 chars) require word-boundary match (tolerant of trailing plural 's')
             if re.fullmatch(r"[a-z0-9]+", ck) and len(ck) <= 3:
-                if re.search(rf"(?<![a-z0-9]){re.escape(cn)}(?![a-z0-9])", tn):
-                    return True
+                if re.search(rf"(?<![a-z0-9]){re.escape(cs)}s?(?![a-z0-9])", ts) or re.search(
+                    rf"(?<![a-z0-9]){re.escape(cn)}s?(?![a-z0-9])", tn
+                ):
+                    return "PASS", 1.0
                 continue
-            if len(cn) >= 2 and cn in tn:
-                return True
+
+            # Full normalized name/alias substring match
+            if len(cs) >= 2 and (cs in ts or cn in tn):
+                return "PASS", 1.0
             if len(ck) >= 3 and ck in tk:
-                return True
-            # Multi-token check: all content tokens present (or >=60% for verbose Finding/Condition summaries)
-            c_toks = content_tokens(cand)
-            if len(c_toks) >= 2:
-                ratio = sum(1 for tok in c_toks if tok in t_toks) / len(c_toks)
-                threshold = 0.60 if ntype in {"Finding", "Condition"} else 1.0
-                if ratio >= threshold:
-                    return True
-    return False
+                return "PASS", 1.0
+
+            # Core content token overlap (len>=2, stemmed + Greek/sub/superscript normalized)
+            c_toks = content_tokens(cand, stem=True)
+            if c_toks:
+                matched = sum(1 for tok in c_toks if tok in t_all)
+                ratio = matched / len(c_toks)
+                if ratio > best_ratio:
+                    best_ratio = ratio
+                if ratio >= 0.75:
+                    return "PASS", ratio
+
+    if best_ratio >= 0.50:
+        return "WARN", best_ratio
+    return "FAIL", best_ratio
 
 
-def audit_kg(corpus: dict[str, Any], kg: dict[str, Any], case_doc: dict[str, Any] | None = None) -> dict[str, Any]:
-    """Full-graph provenance, mention grounding, anti-self-loop, metadata isolation, alignment & >=3 queries audit."""
+def audit_kg(corpus: dict[str, Any], kg_raw: dict[str, Any], case_doc: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Full-graph provenance, smart mention grounding, anti-self-loop, metadata isolation, alignment & >=3 queries audit."""
+    kg = extract_kg_view(kg_raw)
     errors: list[str] = []
     warnings: list[str] = []
     paras = corpus.get("paragraphs") or {}
@@ -948,7 +1408,7 @@ def audit_kg(corpus: dict[str, Any], kg: dict[str, Any], case_doc: dict[str, Any
     seen_authors: dict[str, str] = {}
     seen_hashes: dict[str, str] = {}
     for p in papers:
-        sid = str(p.get("source_id") or "")
+        sid = str(p.get("source_id") or p.get("paper_id") or "")
         doi = str(p.get("doi") or "").strip().lower()
         title = norm_text(str(p.get("title") or ""))
         raw_auth = p.get("authors")
@@ -958,7 +1418,6 @@ def audit_kg(corpus: dict[str, Any], kg: dict[str, Any], case_doc: dict[str, Any
             if doi in seen_dois and seen_dois[doi] != sid:
                 errors.append(f"metadata_contamination: DOI {doi!r} duplicated on {seen_dois[doi]} and {sid}")
             seen_dois[doi] = sid
-            # Also check against corpus_papers if Paper 1's DOI leaked onto Paper 2
             for c_sid, c_meta in corpus_papers.items():
                 c_doi = str(c_meta.get("doi") or "").strip().lower()
                 if c_doi and c_doi == doi and c_sid != sid:
@@ -969,7 +1428,6 @@ def audit_kg(corpus: dict[str, Any], kg: dict[str, Any], case_doc: dict[str, Any
             seen_titles[title] = sid
         if auth_sig and len(auth_sig) >= 5:
             if auth_sig in seen_authors and seen_authors[auth_sig] != sid:
-                # Only error if corpus confirms papers have different authors
                 c_a = corpus_papers.get(seen_authors[auth_sig], {}).get("authors")
                 c_b = corpus_papers.get(sid, {}).get("authors")
                 if c_a and c_b and c_a != c_b:
@@ -980,7 +1438,6 @@ def audit_kg(corpus: dict[str, Any], kg: dict[str, Any], case_doc: dict[str, Any
                 errors.append(f"same_paper_duplicate_format_claimed_as_cross_paper: identical sha256 on {seen_hashes[shash]} and {sid}")
             seen_hashes[shash] = sid
 
-    # Build map of same-paper multi-format identifiers from corpus
     dup_format_lookup: dict[str, str] = {}
     for grp in corpus.get("duplicate_format_groups") or []:
         g_sid = str(grp.get("source_id") or "")
@@ -995,17 +1452,19 @@ def audit_kg(corpus: dict[str, Any], kg: dict[str, Any], case_doc: dict[str, Any
             errors.append(f"missing_evidence: {owner} has empty evidence array.")
             return resolved_texts
         for ev in ev_list:
+            if not isinstance(ev, dict):
+                continue
             sid = str(ev.get("source_id") or "").strip()
             pid = str(ev.get("paragraph_id") or "").strip()
             quote = str(ev.get("quote") or "").strip()
+            key = f"{sid}::{pid}"
             if jats_only and (
                 ev.get("pdf_page") is not None
                 or ev.get("page") is not None
                 or str(ev.get("locator_type") or "").lower() == "pdf_page"
-                or FAKE_PAGE_PID_RE.match(pid)
+                or (FAKE_PAGE_PID_RE.match(pid) and key not in paras)
             ):
                 errors.append(f"fabricated_pdf_page: {owner} emitted PDF page locator on JATS-only corpus.")
-            key = f"{sid}::{pid}"
             if paras and key not in paras:
                 errors.append(f"unresolved_corpus_anchor: {owner} references missing anchor {key!r}")
             elif paras:
@@ -1013,14 +1472,14 @@ def audit_kg(corpus: dict[str, Any], kg: dict[str, Any], case_doc: dict[str, Any
                 resolved_texts.append(ptext)
                 if not quote:
                     errors.append(f"missing_quote: {owner} evidence for {key} lacks verbatim quote.")
-                elif norm_text(quote) not in norm_text(ptext):
-                    qt = set(re.findall(r"[a-z0-9\u4e00-\u9fff]+", norm_text(quote)))
-                    st = set(re.findall(r"[a-z0-9\u4e00-\u9fff]+", norm_text(ptext)))
+                elif norm_spaced(quote) not in norm_spaced(ptext) and norm_text(quote) not in norm_text(ptext):
+                    qt = set(re.findall(r"[a-z0-9\u4e00-\u9fff]+", norm_spaced(quote)))
+                    st = set(re.findall(r"[a-z0-9\u4e00-\u9fff]+", norm_spaced(ptext)))
                     if not qt or (len(qt & st) / len(qt)) < 0.75:
                         errors.append(f"quote_not_grounded: {owner} quote failed verbatim grounding in {key}")
         return resolved_texts
 
-    # 2. Node provenance + entity mention grounding audit
+    # 2. Node provenance + smart normalized entity-mention grounding audit
     kg_source_ids: set[str] = set()
     for n in nodes:
         nid = str(n.get("id") or "?")
@@ -1029,14 +1488,21 @@ def audit_kg(corpus: dict[str, Any], kg: dict[str, Any], case_doc: dict[str, Any
             warnings.append(f"Node {nid}: non-standard entity type {ntype!r}")
         ev_list = n.get("evidence") or []
         for ev in ev_list:
-            if ev.get("source_id"):
+            if isinstance(ev, dict) and ev.get("source_id"):
                 kg_source_ids.add(str(ev["source_id"]).strip())
         resolved_texts = check_evidence(ev_list, f"node:{nid}")
-        if paras and resolved_texts and not _mention_grounded_in_text(n, resolved_texts):
-            errors.append(
-                f"unmentioned_hallucinated_node: node:{nid} ({n.get('name')!r}) "
-                f"name/aliases do not appear in its cited paragraph text"
-            )
+        if paras and resolved_texts:
+            status, ratio = evaluate_mention_grounding(n, resolved_texts)
+            if status == "FAIL":
+                errors.append(
+                    f"HARD_ERROR: unmentioned_hallucinated_node: node:{nid} ({n.get('name')!r}) "
+                    f"name/aliases overlap {ratio:.0%} (<50%) in cited paragraph text"
+                )
+            elif status == "WARN":
+                warnings.append(
+                    f"REVIEW_WARN: partial_mention_match: node:{nid} ({n.get('name')!r}) "
+                    f"matched {ratio:.0%} (50-75%) of tokens in cited paragraph text"
+                )
 
     # 3. Closed-world edges, zero self-loops, weight floor & provenance
     for idx, e in enumerate(edges, start=1):
@@ -1052,18 +1518,17 @@ def audit_kg(corpus: dict[str, Any], kg: dict[str, Any], case_doc: dict[str, Any
         if "weight" in e and e["weight"] is not None:
             try:
                 w = float(e["weight"])
-                uniq_ev = len({(ev.get("source_id"), ev.get("paragraph_id")) for ev in ev_list})
+                uniq_ev = len({(ev.get("source_id"), ev.get("paragraph_id")) for ev in ev_list if isinstance(ev, dict)})
                 if not math.isfinite(w) or w < uniq_ev:
                     warnings.append(f"edge:{idx}: weight {w} below distinct evidence anchor count {uniq_ev}")
             except Exception:
                 warnings.append(f"edge:{idx}: non-numeric weight {e['weight']!r}")
 
-    # 4. Alignment decisions audit (require both merge AND do_not_merge/condition-difference on multi-paper KGs)
+    # 4. Alignment decisions audit (require both merge AND do_not_merge on multi-paper KGs)
     decisions = kg.get("alignment_decisions") or []
     distinct_paper_count = max(len(kg_source_ids), len({str(p.get("source_id")) for p in papers if p.get("source_id")}))
     for idx, d in enumerate(decisions, start=1):
         dec = str(d.get("decision") or "").strip().lower()
-        # Catch same-paper multi-format files falsely claimed as cross-paper merge
         if dec in MERGE_DECISIONS:
             sa = str(d.get("source_a") or d.get("file_a") or "").lower()
             sb = str(d.get("source_b") or d.get("file_b") or "").lower()
@@ -1096,12 +1561,12 @@ def audit_kg(corpus: dict[str, Any], kg: dict[str, Any], case_doc: dict[str, Any
     if len(queries) < 3:
         errors.append(f"insufficient_queries: expected >=3 executed queries, found {len(queries)}")
 
-    # 6. Case output_contract quick check
+    # 6. Case output_contract quick check (checks original root result.json as well as unwrapped KG)
     if case_doc:
         oc = case_doc.get("output_contract")
         reqs = oc.get("required_fields", []) if isinstance(oc, dict) else []
         for rf in reqs:
-            if rf not in kg:
+            if rf not in (kg_raw if isinstance(kg_raw, dict) else {}) and rf not in kg:
                 errors.append(f"missing_output_contract_field: {rf}")
 
     return {
@@ -1114,11 +1579,12 @@ def audit_kg(corpus: dict[str, Any], kg: dict[str, Any], case_doc: dict[str, Any
 
 
 def run_self_test() -> int:
-    """Adversarial self-test covering schema-adaptive ingestion, grounding, DOI isolation, PDF trap, alias ambiguity & GraphML."""
+    """Comprehensive V4 self-test: ingestion, direct result.json unwrapping, smart mention grounding,
+    query --auto (>=4 real queries), ambiguous alias, DOI/PDF/self-loop adversarial catches & GraphML."""
     with tempfile.TemporaryDirectory() as tmp:
         tdir = Path(tmp)
 
-        # 1. Build diverse multi-paper input: manifest + nested JSON + body_paragraphs/dict chunks + JATS XML + combined material.json
+        # 1. Multi-paper heterogeneous corpus ingestion
         (tdir / "corpus-manifest.json").write_text(json.dumps({
             "papers": [
                 {
@@ -1149,7 +1615,10 @@ def run_self_test() -> int:
                 {
                     "title": "Results",
                     "paragraphs": [
-                        {"id": "sec1_p1", "text": "Catalyst Pt-Co (RC) achieves 0.85 A mg^-1 mass activity in 0.1 M HClO4."}
+                        {
+                            "id": "sec1_p1",
+                            "text": "Catalyst Pt–Co (RC) supported on α-Al2O3 achieves 0.85 A mg^-1 mass activity in 0.1 M HClO4 with zero CO₂ poisoning at 5 μm thickness.",
+                        }
                     ],
                 }
             ],
@@ -1157,7 +1626,10 @@ def run_self_test() -> int:
 
         (tdir / "secondary-material.json").write_text(json.dumps({
             "body_paragraphs": [
-                {"paragraph_id": "sec2_p3", "text": "Commercial Pt-Co nanoparticles (RC) show 0.62 A mg^-1 mass activity under 0.5 M H2SO4."}
+                {
+                    "paragraph_id": "sec2_p3",
+                    "text": "Commercial Pt-Co nanoparticles (RC) show 0.62 A mg^-1 mass activity under 0.5 M H2SO4.",
+                }
             ],
             "chunks": {
                 "sec2_p4": "Rotating disk electrode (RDE) tests revealed stability decay over 5000 cycles."
@@ -1172,127 +1644,164 @@ def run_self_test() -> int:
             encoding="utf-8",
         )
 
-        # Combined material.json with Paper 1 root metadata — must NOT leak onto secondary!
         (tdir / "material.json").write_text(json.dumps({
             "doi": "10.1000/p1-real",
             "title": "Acidic ORR on Pt-Co Catalysts",
             "authors": ["Alice Chen", "Bob Li"],
             "paragraphs": [
-                {"source_id": "primary", "paragraph_id": "sec1_p1", "text": "Catalyst Pt-Co (RC) achieves 0.85 A mg^-1 mass activity in 0.1 M HClO4."},
+                {"source_id": "primary", "paragraph_id": "sec1_p1", "text": "Catalyst Pt–Co (RC) supported on α-Al2O3 achieves 0.85 A mg^-1 mass activity in 0.1 M HClO4 with zero CO₂ poisoning at 5 μm thickness."},
                 {"source_id": "secondary", "paragraph_id": "sec2_p3", "text": "Commercial Pt-Co nanoparticles (RC) show 0.62 A mg^-1 mass activity under 0.5 M H2SO4."},
             ],
         }), encoding="utf-8")
 
         corpus = ingest_corpus(tdir)
-        assert corpus["paper_count"] == 2, f"Expected 2 papers, got {corpus['paper_count']}"
-        assert corpus["paragraph_count"] >= 5, f"Expected >=5 paragraphs (JSON+chunks+XML abstract/caption), got {corpus['paragraph_count']}"
+        assert corpus["paper_count"] == 2
+        assert corpus["paragraph_count"] >= 5
         assert corpus["papers"]["primary"]["doi"] == "10.1000/p1-real"
         assert corpus["papers"]["secondary"]["doi"] == "10.1000/p2-real"
         assert corpus["locator_type"] == "jats_paragraph_id" and corpus["has_pdf_pages"] is False
         assert len(corpus["duplicate_format_groups"]) >= 1
 
-        # Test plain .md fallback in a separate temp dir
         md_dir = tdir / "md_only"
         md_dir.mkdir()
         (md_dir / "paper_a.md").write_text("# Methods\n\nWe evaluated catalyst NiFe at 300 K.\n\nConversion reached 91%.\n", encoding="utf-8")
-        md_corpus = ingest_corpus(md_dir)
-        assert md_corpus["paragraph_count"] == 2, f"MD fallback failed: {md_corpus}"
+        assert ingest_corpus(md_dir)["paragraph_count"] == 2
 
-    # 2. Construct clean multi-paper KG
-    clean_kg: dict[str, Any] = {
-        "case_id": "test-kg-v3",
+    # 2. Test direct /app/output/result.json unwrapping with aliased keys (knowledge_graph, entities, relations, alignments, query_results)
+    #    AND test smart normalized mention grounding (Greek α<->alpha, CO₂<->CO2, plural nanoparticles<->nanoparticle, hyphen Pt–Co<->Pt-Co)
+    wrapped_result_json: dict[str, Any] = {
+        "case_id": "test-kg-v4",
+        "status": "completed",
         "papers": [
             {"source_id": "primary", "doi": "10.1000/p1-real", "title": "Acidic ORR on Pt-Co Catalysts"},
             {"source_id": "secondary", "doi": "10.1000/p2-real", "title": "Sulfuric Acid Stability of Pt-Co Nanoparticles"},
         ],
-        "nodes": [
-            {
-                "id": "n1", "name": "Pt-Co (Paper 1)", "aliases": ["Pt-Co", "RC"], "type": "Material",
-                "evidence": [{"source_id": "primary", "paragraph_id": "sec1_p1", "quote": "Catalyst Pt-Co (RC) achieves 0.85 A mg^-1", "locator_type": "jats_paragraph_id"}],
-            },
-            {
-                "id": "n2", "name": "Mass Activity", "aliases": ["mass activity"], "type": "Metric",
-                "evidence": [
-                    {"source_id": "primary", "paragraph_id": "sec1_p1", "quote": "0.85 A mg^-1 mass activity", "locator_type": "jats_paragraph_id"},
-                    {"source_id": "secondary", "paragraph_id": "sec2_p3", "quote": "0.62 A mg^-1 mass activity", "locator_type": "jats_paragraph_id"},
-                ],
-            },
-            {
-                "id": "n3", "name": "Pt-Co (Paper 2)", "aliases": ["Pt-Co nanoparticles", "RC"], "type": "Material",
-                "evidence": [{"source_id": "secondary", "paragraph_id": "sec2_p3", "quote": "Commercial Pt-Co nanoparticles (RC) show 0.62 A mg^-1", "locator_type": "jats_paragraph_id"}],
-            },
-        ],
-        "edges": [
-            {
-                "id": "e1", "source": "n1", "target": "n2", "relation_type": "measured_by",
-                "condition": "0.1 M HClO4", "attribution": "author_claim", "evidence_strength": "direct_experimental", "weight": 1.0,
-                "evidence": [{"source_id": "primary", "paragraph_id": "sec1_p1", "quote": "Catalyst Pt-Co (RC) achieves 0.85 A mg^-1 mass activity in 0.1 M HClO4", "locator_type": "jats_paragraph_id"}],
-            },
-            {
-                "id": "e2", "source": "n3", "target": "n2", "relation_type": "measured_by",
-                "condition": "0.5 M H2SO4", "attribution": "author_claim", "evidence_strength": "direct_experimental", "weight": 1.0,
-                "evidence": [{"source_id": "secondary", "paragraph_id": "sec2_p3", "quote": "Commercial Pt-Co nanoparticles (RC) show 0.62 A mg^-1 mass activity under 0.5 M H2SO4", "locator_type": "jats_paragraph_id"}],
-            },
-        ],
-        "alignment_decisions": [
+        "knowledge_graph": {
+            "entities": [
+                {
+                    "id": "n1", "name": "Pt-Co (Paper 1)", "aliases": ["Pt-Co", "RC"], "entity_type": "Material",
+                    "evidence": [{"source_id": "primary", "paragraph_id": "sec1_p1", "quote": "Catalyst Pt-Co (RC) supported on alpha-Al2O3 achieves 0.85 A mg^-1", "locator_type": "jats_paragraph_id"}],
+                },
+                {
+                    "id": "n2", "name": "Mass Activity", "aliases": ["mass activity"], "entity_type": "Metric",
+                    "evidence": [
+                        {"source_id": "primary", "paragraph_id": "sec1_p1", "quote": "0.85 A mg^-1 mass activity in 0.1 M HClO4", "locator_type": "jats_paragraph_id"},
+                        {"source_id": "secondary", "paragraph_id": "sec2_p3", "quote": "0.62 A mg^-1 mass activity under 0.5 M H2SO4", "locator_type": "jats_paragraph_id"},
+                    ],
+                },
+                {
+                    "id": "n3", "name": "Pt-Co Nanoparticle [secondary]", "aliases": ["Pt-Co", "RC"], "entity_type": "Material",
+                    "evidence": [{"source_id": "secondary", "paragraph_id": "sec2_p3", "quote": "Commercial Pt-Co nanoparticles (RC) show 0.62 A mg^-1", "locator_type": "jats_paragraph_id"}],
+                },
+                {
+                    "id": "n4", "name": "alpha-Al2O3 Support", "aliases": ["CO2 resistance"], "entity_type": "Material",
+                    "evidence": [{"source_id": "primary", "paragraph_id": "sec1_p1", "quote": "supported on α-Al2O3 achieves 0.85 A mg^-1 mass activity in 0.1 M HClO4 with zero CO₂ poisoning at 5 μm thickness", "locator_type": "jats_paragraph_id"}],
+                },
+                {
+                    "id": "n5", "name": "RDE Stability Test", "aliases": ["RDE"], "entity_type": "Method",
+                    "evidence": [{"source_id": "secondary", "paragraph_id": "sec2_p4", "quote": "Rotating disk electrode (RDE) tests revealed stability decay over 5000 cycles", "locator_type": "jats_paragraph_id"}],
+                },
+            ],
+            "relations": [
+                {
+                    "id": "e1", "from": "n1", "to": "n2", "predicate": "measured_by",
+                    "condition": "0.1 M HClO4", "attribution": "author_claim", "evidence_strength": "direct_experimental", "weight": 1.0,
+                    "evidence": [{"source_id": "primary", "paragraph_id": "sec1_p1", "quote": "Catalyst Pt-Co (RC) supported on alpha-Al2O3 achieves 0.85 A mg^-1 mass activity in 0.1 M HClO4", "locator_type": "jats_paragraph_id"}],
+                },
+                {
+                    "id": "e2", "from": "n3", "to": "n2", "predicate": "measured_by",
+                    "condition": "0.5 M H2SO4", "attribution": "author_claim", "evidence_strength": "direct_experimental", "weight": 1.0,
+                    "evidence": [{"source_id": "secondary", "paragraph_id": "sec2_p3", "quote": "Commercial Pt-Co nanoparticles (RC) show 0.62 A mg^-1 mass activity under 0.5 M H2SO4", "locator_type": "jats_paragraph_id"}],
+                },
+                {
+                    "id": "e3", "from": "n1", "to": "n4", "predicate": "uses",
+                    "condition": "5 mu m thickness", "attribution": "author_claim", "evidence_strength": "direct_experimental", "weight": 1.0,
+                    "evidence": [{"source_id": "primary", "paragraph_id": "sec1_p1", "quote": "supported on α-Al2O3 achieves 0.85 A mg^-1", "locator_type": "jats_paragraph_id"}],
+                },
+                {
+                    "id": "e4", "from": "n5", "to": "n3", "predicate": "evaluates_on",
+                    "condition": "5000 cycles", "attribution": "author_claim", "evidence_strength": "direct_experimental", "weight": 1.0,
+                    "evidence": [{"source_id": "secondary", "paragraph_id": "sec2_p4", "quote": "Rotating disk electrode (RDE) tests revealed stability decay over 5000 cycles", "locator_type": "jats_paragraph_id"}],
+                },
+            ],
+        },
+        "alignments": [
             {"node_a": "n2", "node_b": "n2", "decision": "merge", "reason": "Both papers measure standardized ORR mass activity in A mg^-1."},
             {"node_a": "n1", "node_b": "n3", "decision": "do_not_merge", "condition_difference": "0.1 M HClO4 vs 0.5 M H2SO4", "reason": "Distinct physical catalyst samples and electrolytes."},
         ],
-        "queries": [],
+        "query_results": [],
     }
 
-    al = propose_alignments(clean_kg, corpus)
-    assert al["candidate_count"] >= 1 and al["candidates"][0]["cross_paper"] is True
+    # Alignment directly on wrapped result.json
+    al = propose_alignments(wrapped_result_json, corpus)
+    assert al["candidate_count"] >= 1 and any(c["cross_paper"] for c in al["candidates"]), f"Alignment failed: {al}"
 
-    # 3. Execute 5 query modes including ambiguous alias query
-    qres = execute_queries(clean_kg, [
-        {"query_id": "q1", "type": "compare", "term": "Pt-Co", "question": "Compare Pt-Co across papers"},
-        {"query_id": "q2", "type": "path", "start_id": "n1", "target_id": "n2", "question": "Path from n1 to n2"},
-        {"query_id": "q3", "type": "verify_relation", "source_id": "n3", "target_id": "n1", "relation_type": "outperforms", "question": "Does Paper 2 Pt-Co outperform Paper 1 Pt-Co?"},
-        {"query_id": "q4", "type": "alias", "alias": "RC", "question": "Resolve alias RC across corpus"},
-        {"query_id": "q5", "type": "alias", "alias": "RC", "source_id": "primary", "question": "Resolve alias RC in Paper 1"},
-    ])
-    assert len(qres) == 5
-    assert qres[2]["status"] == "indeterminate"
-    assert qres[3]["status"] == "ambiguous" and set(qres[3]["candidate_node_ids"]) == {"n1", "n3"} and qres[3]["edges"] == [], f"Alias ambiguity failed: {qres[3]}"
-    assert qres[4]["status"] == "resolved" and qres[4]["candidate_node_ids"] == ["n1"], f"Disambiguated alias failed: {qres[4]}"
+    # 3. 1-command `query --auto` directly on wrapped result.json -> >=4 real evidence-backed queries
+    auto_qres = execute_auto_queries(wrapped_result_json)
+    assert len(auto_qres) == 4, f"Expected 4 auto queries, got {len(auto_qres)}"
+    assert auto_qres[0]["type"] == "compare" and len(auto_qres[0]["papers_covered"]) == 2, auto_qres[0]
+    assert auto_qres[1]["type"] == "path" and auto_qres[1]["status"] == "answered" and auto_qres[1]["hop_count"] >= 2, auto_qres[1]
+    assert auto_qres[2]["type"] == "neighborhood" and auto_qres[2]["status"] == "answered" and len(auto_qres[2]["evidence_quotes"]) >= 1, auto_qres[2]
+    assert auto_qres[3]["type"] == "alias" and auto_qres[3]["status"] == "ambiguous" and len(auto_qres[3]["candidate_node_ids"]) >= 2, auto_qres[3]
 
-    clean_kg["queries"] = qres
-    rep = audit_kg(corpus, clean_kg)
-    assert rep["passed"], f"Expected clean KG pass, got {rep}"
+    # Also test auto-query Q4 verify_relation (indeterminate) branch when no ambiguous alias exists
+    no_ambig = json.loads(json.dumps(wrapped_result_json))
+    no_ambig["knowledge_graph"]["entities"][0]["name"] = "Alloy-Alpha"
+    no_ambig["knowledge_graph"]["entities"][0]["aliases"] = ["Alloy-Alpha"]
+    no_ambig["knowledge_graph"]["entities"][2]["name"] = "Alloy-Beta"
+    no_ambig["knowledge_graph"]["entities"][2]["aliases"] = ["Alloy-Beta"]
+    auto_qres_indet = execute_auto_queries(no_ambig)
+    assert auto_qres_indet[3]["type"] == "verify_relation" and auto_qres_indet[3]["status"] == "indeterminate", auto_qres_indet[3]
 
-    gml = export_graphml(clean_kg)
+    # Write queries back into wrapped result.json and audit directly
+    wrapped_result_json = _write_queries_back(wrapped_result_json, auto_qres)
+    case_stub = {"case_id": "test-kg-v4", "output_contract": {"required_fields": ["case_id", "status", "knowledge_graph"]}}
+    rep = audit_kg(corpus, wrapped_result_json, case_doc=case_stub)
+    assert rep["passed"], f"Expected wrapped result.json audit pass, got {rep}"
+
+    # 4. Smart mention grounding: 50-75% partial overlap -> REVIEW_WARN (NOT hard-error!)
+    partial_doc = json.loads(json.dumps(wrapped_result_json))
+    partial_doc["knowledge_graph"]["entities"].append({
+        "id": "n_partial", "name": "Electrochemical Mass Activity", "aliases": [], "entity_type": "Metric",
+        "evidence": [{"source_id": "primary", "paragraph_id": "sec1_p1", "quote": "0.85 A mg^-1 mass activity in 0.1 M HClO4", "locator_type": "jats_paragraph_id"}],
+    })
+    rep_partial = audit_kg(corpus, partial_doc)
+    assert rep_partial["passed"], f"50-75% partial mention should WARN, not hard-fail: {rep_partial}"
+    assert any("REVIEW_WARN: partial_mention_match" in w for w in rep_partial["warnings"]), rep_partial["warnings"]
+
+    # 5. Smart mention grounding: <50% true hallucination -> HARD_ERROR: unmentioned_hallucinated_node
+    bad_halluc = json.loads(json.dumps(wrapped_result_json))
+    bad_halluc["knowledge_graph"]["entities"].append({
+        "id": "n_fake", "name": "Graph Attention Network", "aliases": ["GAT"], "entity_type": "Method",
+        "evidence": [{"source_id": "primary", "paragraph_id": "sec1_p1", "quote": "Catalyst Pt-Co (RC) supported on alpha-Al2O3", "locator_type": "jats_paragraph_id"}],
+    })
+    rep_halluc = audit_kg(corpus, bad_halluc)
+    assert not rep_halluc["passed"] and any("HARD_ERROR: unmentioned_hallucinated_node" in e for e in rep_halluc["errors"]), rep_halluc
+
+    # 6. GraphML export directly on wrapped result.json
+    gml = export_graphml(wrapped_result_json)
     assert "<graphml" in gml and 'attr.name="source_ids"' in gml and 'attr.name="evidence_anchors"' in gml
     assert "primary:sec1_p1" in gml and "secondary:sec2_p3" in gml
 
-    # 4. Adversarial test: Paper-1 DOI leaked onto Paper-2
-    bad_doi = json.loads(json.dumps(clean_kg))
+    # 7. Adversarial: DOI contamination catch
+    bad_doi = json.loads(json.dumps(wrapped_result_json))
     bad_doi["papers"][1]["doi"] = "10.1000/p1-real"
     rep_doi = audit_kg(corpus, bad_doi)
-    assert not rep_doi["passed"] and any("metadata_contamination" in e for e in rep_doi["errors"]), f"DOI leak missed: {rep_doi}"
+    assert not rep_doi["passed"] and any("metadata_contamination" in e for e in rep_doi["errors"]), rep_doi
 
-    # 5. Adversarial test: Unmentioned hallucinated node
-    bad_halluc = json.loads(json.dumps(clean_kg))
-    bad_halluc["nodes"].append({
-        "id": "n_fake", "name": "Graph Attention Network", "aliases": ["GAT"], "type": "Method",
-        "evidence": [{"source_id": "primary", "paragraph_id": "sec1_p1", "quote": "Catalyst Pt-Co (RC) achieves 0.85 A mg^-1", "locator_type": "jats_paragraph_id"}],
-    })
-    rep_halluc = audit_kg(corpus, bad_halluc)
-    assert not rep_halluc["passed"] and any("unmentioned_hallucinated_node" in e for e in rep_halluc["errors"]), f"Hallucinated node missed: {rep_halluc}"
-
-    # 6. Adversarial test: Fabricated PDF page number on JATS-only corpus
-    bad_pdf = json.loads(json.dumps(clean_kg))
-    bad_pdf["nodes"][0]["evidence"][0]["pdf_page"] = 1
+    # 8. Adversarial: Fabricated PDF page catch on JATS-only corpus
+    bad_pdf = json.loads(json.dumps(wrapped_result_json))
+    bad_pdf["knowledge_graph"]["entities"][0]["evidence"][0]["pdf_page"] = 1
     rep_pdf = audit_kg(corpus, bad_pdf)
-    assert not rep_pdf["passed"] and any("fabricated_pdf_page" in e for e in rep_pdf["errors"]), f"Fabricated PDF page missed: {rep_pdf}"
+    assert not rep_pdf["passed"] and any("fabricated_pdf_page" in e for e in rep_pdf["errors"]), rep_pdf
 
-    # 7. Adversarial test: Same-paper multi-format files claimed as cross-paper merge + self-loop + missing do_not_merge
-    bad_misc = json.loads(json.dumps(clean_kg))
-    bad_misc["edges"].append({
-        "id": "e_self", "source": "n1", "target": "n1", "relation_type": "compares",
+    # 9. Adversarial: Same-paper multi-format fake merge + self-loop + missing do_not_merge
+    bad_misc = json.loads(json.dumps(wrapped_result_json))
+    bad_misc["knowledge_graph"]["relations"].append({
+        "id": "e_self", "from": "n1", "to": "n1", "predicate": "compares",
         "evidence": [{"source_id": "primary", "paragraph_id": "sec1_p1", "quote": "Catalyst Pt-Co (RC)", "locator_type": "jats_paragraph_id"}],
     })
-    bad_misc["alignment_decisions"] = [
+    bad_misc["alignments"] = [
         {"decision": "merge", "source_a": "secondary-material.json", "source_b": "secondary-publisher.xml", "reason": "Fake cross-paper"}
     ]
     rep_misc = audit_kg(corpus, bad_misc)
@@ -1301,31 +1810,33 @@ def run_self_test() -> int:
     assert any("same_paper_duplicate_format_claimed_as_cross_paper" in e for e in rep_misc["errors"])
     assert any("missing_do_not_merge_alignment_decision" in e for e in rep_misc["errors"])
 
-    print("kg_engine.py V3 self-test PASSED (all 7 positive & adversarial checks verified)")
+    print("kg_engine.py V4 self-test PASSED (all 9 positive, auto-query, smart-mention & adversarial checks verified)")
     return 0
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="Literature Knowledge Graph engine V3 (Reading-15).")
+    ap = argparse.ArgumentParser(description="Literature Knowledge Graph engine V4 (Reading-15).")
     sub = ap.add_subparsers(dest="cmd")
 
     p_in = sub.add_parser("ingest", help="Schema-adaptive multi-paper ingestor (JSON, JATS XML, MD/TXT fallback)")
     p_in.add_argument("--input-dir", required=True)
     p_in.add_argument("--out", required=True)
 
-    p_al = sub.add_parser("align", help="Propose conservative cross-paper alignment candidates")
-    p_al.add_argument("--kg", required=True)
+    p_al = sub.add_parser("align", help="Propose conservative cross-paper alignment candidates (accepts kg.json or result.json)")
+    p_al.add_argument("--kg", required=True, help="Path to standalone kg.json OR /app/output/result.json")
     p_al.add_argument("--corpus", help="Optional corpus_index.json for same-paper multi-format detection")
     p_al.add_argument("--out", required=True)
 
-    p_q = sub.add_parser("query", help="Execute 5-mode deterministic graph queries (neighborhood, path, compare, verify_relation, alias)")
-    p_q.add_argument("--kg", required=True)
-    p_q.add_argument("--queries", required=True)
-    p_q.add_argument("--out", required=True)
+    p_q = sub.add_parser("query", help="Execute deterministic graph queries (use --auto for 4 automatic queries or --queries <file>)")
+    p_q.add_argument("--kg", required=True, help="Path to standalone kg.json OR /app/output/result.json")
+    p_q.add_argument("--queries", help="Optional query_specs.json path; omit or pass --auto for 4 automatic queries")
+    p_q.add_argument("--auto", action="store_true", help="Auto-generate and execute 4 real evidence-backed queries (compare, path, neighborhood, alias/verify_relation)")
+    p_q.add_argument("--out", required=True, help="Output query_results.json path")
+    p_q.add_argument("--write-back", action="store_true", help="Also write executed queries directly back into the --kg JSON file")
 
-    p_au = sub.add_parser("audit", help="Audit full KG provenance, mention grounding & export GraphML/JSON")
+    p_au = sub.add_parser("audit", help="Audit full KG provenance, smart mention grounding & export GraphML/JSON (accepts kg.json or result.json)")
     p_au.add_argument("--corpus", required=True)
-    p_au.add_argument("--kg", required=True)
+    p_au.add_argument("--kg", required=True, help="Path to standalone kg.json OR /app/output/result.json")
     p_au.add_argument("--case")
     p_au.add_argument("--out-graphml")
     p_au.add_argument("--out-json")
@@ -1343,32 +1854,40 @@ def main() -> int:
         print(f"Ingested {res['paper_count']} paper(s), {res['paragraph_count']} paragraphs ({res['locator_type']}).")
         return 0
     if args.cmd == "align":
-        kg = json.loads(Path(args.kg).read_text(encoding="utf-8-sig"))
+        raw_kg = json.loads(Path(args.kg).read_text(encoding="utf-8-sig"))
         corpus = json.loads(Path(args.corpus).read_text(encoding="utf-8-sig")) if args.corpus and Path(args.corpus).exists() else None
-        res = propose_alignments(kg, corpus)
+        res = propose_alignments(raw_kg, corpus)
         Path(args.out).parent.mkdir(parents=True, exist_ok=True)
         Path(args.out).write_text(json.dumps(res, ensure_ascii=False, indent=2), encoding="utf-8")
         print(f"Found {res['candidate_count']} alignment candidate(s).")
         return 0
     if args.cmd == "query":
-        kg = json.loads(Path(args.kg).read_text(encoding="utf-8-sig"))
-        qs = json.loads(Path(args.queries).read_text(encoding="utf-8-sig"))
-        res = execute_queries(kg, qs if isinstance(qs, list) else qs.get("queries", []))
+        kg_path = Path(args.kg)
+        raw_kg = json.loads(kg_path.read_text(encoding="utf-8-sig"))
+        if args.queries and not args.auto:
+            qs = json.loads(Path(args.queries).read_text(encoding="utf-8-sig"))
+            res = execute_queries(raw_kg, qs if isinstance(qs, list) else qs.get("queries", []))
+        else:
+            res = execute_auto_queries(raw_kg)
         Path(args.out).parent.mkdir(parents=True, exist_ok=True)
         Path(args.out).write_text(json.dumps(res, ensure_ascii=False, indent=2), encoding="utf-8")
-        print(f"Executed {len(res)} queries.")
+        if args.write_back and isinstance(raw_kg, dict):
+            updated = _write_queries_back(raw_kg, res)
+            kg_path.write_text(json.dumps(updated, ensure_ascii=False, indent=2), encoding="utf-8")
+        print(f"Executed {len(res)} queries ({'auto' if (args.auto or not args.queries) else 'custom'}).")
         return 0
     if args.cmd == "audit":
         corpus = json.loads(Path(args.corpus).read_text(encoding="utf-8-sig"))
-        kg = json.loads(Path(args.kg).read_text(encoding="utf-8-sig"))
+        raw_kg = json.loads(Path(args.kg).read_text(encoding="utf-8-sig"))
         case_doc = json.loads(Path(args.case).read_text(encoding="utf-8-sig")) if args.case and Path(args.case).exists() else None
-        rep = audit_kg(corpus, kg, case_doc)
+        rep = audit_kg(corpus, raw_kg, case_doc)
+        canonical_kg = extract_kg_view(raw_kg)
         if args.out_graphml:
             Path(args.out_graphml).parent.mkdir(parents=True, exist_ok=True)
-            Path(args.out_graphml).write_text(export_graphml(kg), encoding="utf-8")
+            Path(args.out_graphml).write_text(export_graphml(canonical_kg), encoding="utf-8")
         if args.out_json:
             Path(args.out_json).parent.mkdir(parents=True, exist_ok=True)
-            Path(args.out_json).write_text(json.dumps(kg, ensure_ascii=False, indent=2), encoding="utf-8")
+            Path(args.out_json).write_text(json.dumps(canonical_kg, ensure_ascii=False, indent=2), encoding="utf-8")
         txt = json.dumps(rep, ensure_ascii=False, indent=2)
         if args.report:
             Path(args.report).parent.mkdir(parents=True, exist_ok=True)

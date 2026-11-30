@@ -1,12 +1,12 @@
-# Glossary Schema, Protected Tokens & QA Rules (`reading-academic-translator` v3.0)
+# Glossary Schema, Protected Tokens & V4 QA Rules (`reading-academic-translator` v4.0)
 
-## 1. Locked Glossary Schema (`glossary_locked.json`)
+## 1. Locked Glossary Schema (`glossary_locked.json` or embedded `result.json["glossary"]`)
+
+Generated directly in Step 1 via `segment --out-glossary /app/work/glossary_template.json` (or standalone `glossary-init`):
 
 ```json
 {
-  "schema_version": "reading-academic-translator/glossary-v3",
-  "source_lang": "en",
-  "target_lang": "zh",
+  "schema_version": "reading-academic-translator/glossary-v4",
   "entries": [
     {
       "source": "metal-organic framework",
@@ -34,32 +34,38 @@
 }
 ```
 
-## 2. Collision-Free Protected Token Patterns
+## 2. Direct-on-Output Adaptive Target Inputs (`verify --target <path>`)
 
-| Token Prefix | Target Pattern | Protection & Verification Rule |
+`verify --target` (backward-compatible alias `--translated`) automatically accepts:
+- **`/app/output/result.json`**: Auto-detects bilingual pair arrays under `aligned_paragraphs`, `bilingual_pairs`, `translations`, `paragraphs`, `segments`, `pairs`, `translated_paragraphs`, `items`, `blocks` (or root list) with `para_id`/`id`/`segment_id` and `translated_text`/`target`/`target_text`/`translation`/`zh`/`en`. If `--glossary` is omitted, auto-reads embedded `result.json["glossary"]` when targets are populated.
+- **Bilingual Markdown table / side-by-side `.md`**: Parses pipe tables (`| para_id | Source | 译文 |`) and `P001`-tagged side-by-side blocks.
+- **Plain-text / single-language Markdown**: Sequential 1-to-1 paragraph alignment against `segments.json`.
+
+## 3. Collision-Free Protected Token Patterns & 2-Tier Severity
+
+| Token Prefix | Target Pattern | Verification Rule & Severity |
 |---|---|---|
-| `[[CODE_k]]` | `` ```...``` ``, `` `...` `` | Preserve inline/fenced code spans byte-for-byte; loss triggers `ERROR: code_loss`. |
-| `[[MATH_k]]` | `$$...$$`, `$...$`, `\[...\]`, `\(...\)` | Preserve LaTeX formulas verbatim; loss/alteration triggers `ERROR: math_placeholder_loss`. |
-| `[[URL_k]]` | `https?://...`, `doi:10....` | Preserve URLs and DOIs verbatim; loss triggers `ERROR: url_loss`. |
-| `[[CITE_k]]` | `[1]`, `[2-5]`, `[1, 3, 7]`, `(Smith et al., 2023)` | Keep exact author surnames, years, and bracketed reference numbers; loss triggers `ERROR: citation_mismatch`. |
-| `[[REF_k]]` | `Fig. 2a`, `Figure S1`, `Table 3`, `Eq. (4)`, `Section 2.1` | Preserve exact numbering (`2a`, `S1`, `3`, `4`); localize label only (`图 2a`, `表 3`, `式 (4)`). |
-| `[[NUM_k]]` | `12.5 ± 0.3 mA cm^-2`, `p < 0.001`, `5 mg`, `25 °C`, `12.4%` | Verified via `fractions.Fraction`: exact unit match passes; exact SI equivalence across units (`5 mg <-> 0.005 g`, `25 °C <-> 298.15 K`) emits `WARN: unit_conversion_review`; magnitude error (`5 mg -> 50 mg`) emits `ERROR: numeric_mismatch`. |
+| `[[CODE_k]]` | `` ```...``` ``, `` `...` `` | Preserve byte-for-byte; loss → `HARD_ERROR: code_loss` (rc=1). |
+| `[[MATH_k]]` | `$$...$$`, `$...$`, `\[...\]`, `\(...\)` | Preserve LaTeX verbatim; loss/alteration → `HARD_ERROR: math_placeholder_loss` (rc=1). |
+| `[[URL_k]]` | `https?://...`, `doi:10....` | Preserve verbatim; loss → `HARD_ERROR: url_loss` (rc=1). |
+| `[[CITE_k]]` | `[1]`, `[2-5]`, `[1, 3, 7]`, `(Smith et al., 2023)` | Keep exact author surnames, years, and citation numbers; loss → `HARD_ERROR: citation_mismatch` (rc=1). |
+| `[[REF_k]]` | `Fig. 2a`, `Figure S1`, `Table 3`, `Eq. (4)`, `Section 2.1` | Preserve exact numbering (`2a`, `S1`, `3`, `4`); missing number → `REVIEW_WARN: ref_number_missing`. |
+| `[[NUM_k]]` | `12.5 ± 0.3 mA cm^-2`, `p < 0.001`, `5 mg`, `25 °C`, `12.4%` | Verified via `fractions.Fraction`: exact unit match passes; exact SI equivalence (`5 mg <-> 0.005 g`, `25 °C <-> 298.15 K`) → `REVIEW_WARN: unit_conversion_review` (rc=0 default, rc=2 `--strict`); true mismatch (`5 mg -> 50 mg`) → `HARD_ERROR: numeric_mismatch` (rc=1). |
 
-## 3. Exact SI Unit Families & Cross-Group Swap Policy
+## 4. Exact SI Families, Cross-Group Swap & Exit-Code Policy
 
 - **Supported Exact Rational SI Families**: Mass (`pg/ng/μg/mg/g/kg`), Volume (`nL/μL/mL/L`), Length (`nm/μm/mm/cm/m/km`), Time (`μs/ms/s/min/h`), Voltage (`μV/mV/V/kV`), Current (`μA/mA/A`), Power (`μW/mW/W/kW`), Pressure (`Pa/kPa/MPa/GPa`), Energy (`J/kJ/MJ`), Amount (`nmol/μmol/mmol/mol`), Concentration (`nM/μM/mM/M`), Temperature (`°C ↔ K` via exact `+273.15 = 5463/20`), and Percentage (`%`).
-- **Cross-Group Numeric Swap (`cross_group_number_swap`)**: Pairs canonical group identifiers (`Group A/B`, `Sample 1/2`, `Control/Treated` ↔ `A组/B组`, `样品1/2`, `对照组/实验组`) with their clause-local quantities; swapped values across groups trigger hard `ERROR`.
-- **`verify --strict` Exit Codes**: `0` (clean), `1` (hard errors), `2` (zero hard errors but warnings / `unit_conversion_review` items remain).
+- **Cross-Group Numeric Swap (`cross_group_number_swap`)**: Pairs canonical group identifiers (`Group A/B`, `Sample 1/2`, `Control/Treated` ↔ `A组/B组`, `样品1/2`, `对照组/实验组`) with clause-local quantities; swapped values trigger `HARD_ERROR` (rc=1).
+- **Exit Codes**:
+  - `0`: Zero `HARD_ERROR` (and zero `REVIEW_WARN` if `--strict` is set).
+  - `1`: One or more `HARD_ERROR` (paragraph bijection, empty/untranslated prose, numeric mismatch, cross-group swap, placeholder loss, locked glossary drift).
+  - `2`: Zero `HARD_ERROR` but `REVIEW_WARN` items remain under `--strict`.
 
-## 4. Negation, Hedging & Logical Connective Equivalence Table
+## 5. Negation, Hedging & Logical Connective Equivalence Table
 
-| Risk Category | Source Cues | Valid Chinese Fidelity | Forbidden Drift |
+| Risk Category | Source Cues | Valid Chinese Fidelity | Forbidden Drift (`REVIEW_WARN`) |
 |---|---|---|---|
-| **Negation** | `not`, `no`, `neither`, `fails to`, `without`, `lack of`, `did not` | 必须保留否定极性（“未显著提升”“缺乏”“并未”） | 漏译否定词导致结论反转（`negation_polarity_drift`） |
-| **Hedging / Modality** | `may`, `might`, `could`, `suggests`, `indicates`, `potentially` | “可能”“提示”“初步表明” | 擅自升级为“证明”“证实”“必然”（`hedge_inflation`） |
+| **Negation** | `not`, `no`, `neither`, `fails to`, `without`, `lack of`, `did not` | 保留否定极性（“未显著提升”“缺乏”“并未”） | 漏译否定词导致结论反转（`negation_polarity_drift`） |
+| **Hedging / Modality** | `may`, `might`, `could`, `suggests`, `indicates`, `potentially` | “可能”“提示”“初步表明” | 升级为“证明”“证实”“必然”（`hedge_inflation`） |
 | **Causality vs Correlation** | `correlates with`, `associated with` vs `causes`, `induces` | 严格区分“相关/关联”与“导致/引起” | 将相关性改写为因果断言 |
 | **Concession / Condition** | `although`, `whereas`, `unless`, `provided that`, `only if` | 完整保留让步/前提限定条件 | 删去前提条件使结论泛化 |
-
-## 5. Bilingual Output Schema (`result.json` core keys)
-
-- `case_id`, `status`, `glossary` (locked entries with `lock: true`), `aligned_paragraphs[]` (`para_id`, `section`, `page`, `source_text`, `translated_text`, `active_terms`, `rationale`, `flags`), `qa_summary` (`bijection_ok`, `glossary_consistency_rate`, `numeric_fidelity_rate`, `citation_fidelity_rate`, `error_count`, `warning_count`), `unit_conversion_review[]`, `human_review_checklist[]`, `sources[]`, `uncertainty[]`, `change_records[]`.
