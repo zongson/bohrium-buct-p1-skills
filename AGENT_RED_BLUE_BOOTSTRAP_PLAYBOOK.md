@@ -1,6 +1,7 @@
 # 玻尔 × 北化联合赛（BUCT P1）红蓝双列对抗自评全自动通关手册（Red-Blue Adversarial Playbook）
 
-> **用途**：将本文档连同你**新账号的 Playground API Token**（以及可选的公开 GitHub 仓库地址）直接发给任意新的 Coding Agent（Antigravity / Claude Code / Codex / Cursor 等），该 Agent 将**不依赖外部检索 GitHub 高 Star 项目**，完全在本地通过**红蓝双列独立开发 → 交叉攻防拆台 → 三类合成压力案例盲评打分（对照白板基线）→ 胜出/融合晋级**的闭环机制，自动完成全部 10 道赛题的原创 Skill 构建、全量校验与正式提交。
+> **用途**：将本文档连同你**新账号的 Playground API Token**（以及可选的公开 GitHub 仓库地址）直接发给任意新的 Coding Agent（Antigravity / Claude Code / Codex / Cursor 等），该 Agent 将完全在本地通过**红蓝双列独立开发 → 交叉攻防拆台 → 三类合成压力案例盲评打分（对照白板基线）→ 胜出/融合晋级**的闭环机制，自动完成全部 10 道赛题的原创 Skill 构建、全量校验与正式提交。
+> 以下内容仅为此md文件具体运作模式，没有必要阅读
 
 ---
 
