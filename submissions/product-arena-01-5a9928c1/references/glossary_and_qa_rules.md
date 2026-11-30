@@ -1,4 +1,4 @@
-# Glossary Schema, Protected Tokens & V5 QA Rules (`reading-academic-translator` v5.0)
+# Glossary Schema, Protected Tokens & V4 QA Rules (`reading-academic-translator` v4.0)
 
 ## 1. Locked Glossary Schema (`glossary_locked.json` or embedded `result.json["glossary"]`)
 
@@ -41,10 +41,6 @@ Generated directly in Step 1 via `segment --out-glossary /app/work/glossary_temp
 - **Bilingual Markdown table / side-by-side `.md`**: Parses pipe tables (`| para_id | Source | 译文 |`) and `P001`-tagged side-by-side blocks.
 - **Plain-text / single-language Markdown**: Sequential 1-to-1 paragraph alignment against `segments.json`.
 
-### V5 One-Command Preflight (`segment --quality-report <path>`)
-
-The report is generated from `segments.json` plus the same merged glossary, with no extra intermediate draft. Its `protected_anchors`, `numeric_anchors`, `cross_group_baseline`, `negation_hedge_anchors`, and `locked_terms` are source-only lock inputs. `review_warnings` are always `ADVISORY_WARN` (including unset extracted translations, extraction damage, and continuation context); only `verify` can return a translation `HARD_ERROR`.
-
 ## 3. Collision-Free Protected Token Patterns & 2-Tier Severity
 
 | Token Prefix | Target Pattern | Verification Rule & Severity |
@@ -59,7 +55,6 @@ The report is generated from `segments.json` plus the same merged glossary, with
 ## 4. Exact SI Families, Cross-Group Swap & Exit-Code Policy
 
 - **Supported Exact Rational SI Families**: Mass (`pg/ng/μg/mg/g/kg`), Volume (`nL/μL/mL/L`), Length (`nm/μm/mm/cm/m/km`), Time (`μs/ms/s/min/h`), Voltage (`μV/mV/V/kV`), Current (`μA/mA/A`), Power (`μW/mW/W/kW`), Pressure (`Pa/kPa/MPa/GPa`), Energy (`J/kJ/MJ`), Amount (`nmol/μmol/mmol/mol`), Concentration (`nM/μM/mM/M`), Temperature (`°C ↔ K` via exact `+273.15 = 5463/20`), and Percentage (`%`).
-- **Consumptive Quantity Matching (V5 bug fix)**: Exact matches consume target occurrences before SI-equivalent matches; cardinality is preserved even for repeated values. A missing second occurrence is `HARD_ERROR`, while a consumed exact SI conversion remains `REVIEW_WARN`.
 - **Cross-Group Numeric Swap (`cross_group_number_swap`)**: Pairs canonical group identifiers (`Group A/B`, `Sample 1/2`, `Control/Treated` ↔ `A组/B组`, `样品1/2`, `对照组/实验组`) with clause-local quantities; swapped values trigger `HARD_ERROR` (rc=1).
 - **Exit Codes**:
   - `0`: Zero `HARD_ERROR` (and zero `REVIEW_WARN` if `--strict` is set).

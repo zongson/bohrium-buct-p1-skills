@@ -1,8 +1,8 @@
 # Minimal Invocation Example — Reading-10 (`示例 — 非正式评测答案`)
 
-> **示例说明（Synthetic Example — 非正式评测答案）**：以下为完全虚构的最小合成样例，仅用于演示 V5 三步直达 CLI 接口（`outline` → 直接交付 → 直审 `audit-notes` + `verify_contract.py`）、精确字符偏移锚点、`provenance_role` 隔离及两级审计分流，绝非正式评测题目或预制答案。
+> **示例说明（Synthetic Example — 非正式评测答案）**：以下为完全虚构的最小合成样例，仅用于演示 V4 三步直达 CLI 接口（`outline` → 直接交付 → 直审 `audit-notes` + `verify_contract.py`）、精确字符偏移锚点、`provenance_role` 隔离及两级审计分流，绝非正式评测题目或预制答案。
 
-## 1. V5 3-Step Direct CLI Pipeline (Exact Parity with `SKILL.md`)
+## 1. V4 3-Step Direct CLI Pipeline (Exact Parity with `SKILL.md`)
 
 ```bash
 # Step 1: Build schema-adaptive outline with [char_start, char_end) & 12-char SHA-256
@@ -97,10 +97,7 @@ python3 -B /skills/weekly-skill/scripts/verify_contract.py \
     }
   ],
   "sources": [{"file": "demo_paper.md", "anchors_file": "anchors.json"}],
-  "uncertainty": [
-    "Replicate standard deviation for selectivity was not_reported in the excerpt.",
-    {"metric": "selectivity", "values": ["72.4%", "54.1%"], "anchor_ids": ["P1-S3-Para1", "P1-S3-Para1"], "note": "Different material/context; illustrative only, not a cross-section conflict."}
-  ],
+  "uncertainty": ["Replicate standard deviation for selectivity was not_reported in the excerpt."],
   "change_records": [
     {"pass": 1, "action": "Indexed outline with exact [char_start, char_end) and 12-char SHA-256 prefixes."},
     {"pass": 2, "action": "Passed direct audit-notes on result.json (0 HARD_ERROR, 0 unresolved CRITICAL_REVIEW) and verify_contract.py."}

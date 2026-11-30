@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Zero-dependency V5 Introduction & Related Work Matrix Builder and 2-Tier Auditor (Writing-08).
+"""Zero-dependency V4 Introduction & Related Work Matrix Builder and 2-Tier Auditor (Writing-08).
 
 Subcommands:
   - build-matrix : Schema-adaptive ingestion across .bib / .json / .jsonl / .csv / .md literature notes,
@@ -335,39 +335,8 @@ def parse_markdown_notes(text: str, source_file: str) -> list[dict[str, Any]]:
     return entries
 
 
-def discover_author_anchor_candidates(
-    input_dir: Path,
-    all_files: list[Path],
-    literature_files: set[str],
-) -> list[dict[str, str]]:
-    """Collect verifiable author-manuscript anchor candidates, never contribution claims."""
-    candidates: list[dict[str, str]] = []
-    seen: set[tuple[str, str]] = set()
-    heading_re = re.compile(r"^\s{0,3}#{1,6}\s+(.+?)\s*#*\s*$")
-    latex_re = re.compile(r"\\(?:section|subsection|subsubsection|paragraph|caption|label)\s*\{([^{}]+)\}")
-    for fp in all_files:
-        rel = fp.relative_to(input_dir).as_posix()
-        if rel in literature_files or fp.name == "task.md" or fp.suffix.lower() not in {".md", ".tex", ".txt"}:
-            continue
-        text = fp.read_text(encoding="utf-8-sig", errors="replace")
-        for lineno, line in enumerate(text.splitlines(), start=1):
-            found: list[str] = []
-            hm = heading_re.match(line)
-            if hm:
-                found.append(f"Heading: {hm.group(1).strip()}")
-            found.extend(f"LaTeX anchor: {m.group(1).strip()}" for m in latex_re.finditer(line))
-            for anchor in found:
-                marker = (rel, anchor)
-                if anchor and marker not in seen:
-                    seen.add(marker)
-                    candidates.append({"anchor": anchor, "source": f"{rel}:{lineno}"})
-                    if len(candidates) >= 60:
-                        return candidates
-    return candidates
-
-
 def build_matrix(input_dir: Path) -> dict[str, Any]:
-    """Ingest literature and return registry, thematic clusters, and author-anchor candidates."""
+    """Schema-adaptively ingest .bib / .json / .jsonl / .csv / .md literature files."""
     registry: dict[str, dict[str, Any]] = {}
     warnings: list[str] = []
     seen_dois: dict[str, str] = {}
@@ -487,12 +456,6 @@ def build_matrix(input_dir: Path) -> dict[str, Any]:
             for r in parse_markdown_notes(p.read_text(encoding="utf-8-sig", errors="replace"), rel):
                 _register(r)
 
-    author_anchor_candidates = discover_author_anchor_candidates(
-        input_dir,
-        all_files,
-        {str(rec.get("source_file", "")) for rec in registry.values()},
-    )
-
     clusters: dict[str, list[str]] = {}
     for ck, rec in registry.items():
         bucket = rec.get("method_paradigm") or rec.get("problem_axis") or "unclassified_needs_thematic_grouping"
@@ -512,104 +475,8 @@ def build_matrix(input_dir: Path) -> dict[str, Any]:
         "reference_count": len(registry),
         "citation_registry": registry,
         "taxonomy_skeleton": taxonomy_skeleton,
-        "author_anchor_candidates": author_anchor_candidates,
         "metadata_warnings": warnings,
     }
-
-
-def _md_cell(value: Any) -> str:
-    text = re.sub(r"\s+", " ", str(value or "")).strip()
-    return text.replace("|", "\\|") or "TODO: verify from supplied source"
-
-
-def _pandoc_cites(keys: list[str]) -> str:
-    return "[@" + "; @".join(keys) + "]" if keys else "TODO: register cited evidence"
-
-
-def render_synthesis_markdown(matrix: dict[str, Any]) -> str:
-    """Render a non-answer work skeleton: comparative table + evidence-to-gap + contribution anchors."""
-    registry: dict[str, dict[str, Any]] = matrix.get("citation_registry") or {}
-    groups: list[dict[str, Any]] = matrix.get("taxonomy_skeleton") or []
-    lines = [
-        "# Introduction & Related Work — Evidence Synthesis Work Skeleton",
-        "",
-        "<!-- Not a prepared answer. Replace every TODO with source-verified author text; audit blocks leftover TODOs. -->",
-        "",
-        "## 1. Multi-Dimensional Related Work Comparison (organize by route/problem, not year)",
-        "",
-        "| Theme / Method Route | Representative Works | Problem / Core Assumption | Data / Evaluation | Strength / Trade-off | Concrete Limitation | Evidence Source |",
-        "|---|---|---|---|---|---|---|",
-    ]
-    if not groups:
-        lines.append("| TODO: define technical route | TODO: register literature | TODO | TODO | TODO | TODO | TODO |")
-    for group in groups:
-        keys = [str(k) for k in (group.get("citations") or []) if str(k) in registry]
-        recs = [registry[k] for k in keys]
-        label = _md_cell(group.get("label"))
-        datasets = sorted({str(r.get("dataset", "")).strip() for r in recs if str(r.get("dataset", "")).strip()})
-        limitations = sorted({f"{k}: {registry[k].get('limitation')}" for k in keys if str(registry[k].get("limitation", "")).strip()})
-        sources = sorted({str(r.get("source_file", "")).strip() for r in recs if str(r.get("source_file", "")).strip()})
-        lines.append(
-            "| " + " | ".join([
-                label,
-                _md_cell(_pandoc_cites(keys)),
-                "TODO: verify the shared problem and core assumptions in each original source",
-                _md_cell("; ".join(datasets)) if datasets else "TODO: extract data/evaluation conditions; do not infer them",
-                "TODO: record source-supported strengths and trade-offs",
-                _md_cell("; ".join(limitations)) if limitations else "TODO: extract exact source-reported limitation or unmet condition",
-                _md_cell("; ".join(sources)),
-            ]) + " |"
-        )
-
-    lines.extend([
-        "",
-        "## 2. Evidence-Derived Research Gap Skeleton (cited fact → author synthesis)",
-        "",
-        "| Gap ID | Cited Limitation Evidence | Evidence Citations | Derived Gap (Author Synthesis) | Applicability Boundary | Why Unresolved / Verification |",
-        "|---|---|---|---|---|---|",
-    ])
-    if not groups:
-        groups = [{"citations": []}]
-    for idx, group in enumerate(groups, start=1):
-        keys = [str(k) for k in (group.get("citations") or []) if str(k) in registry]
-        evidence = sorted({f"{k}: {registry[k].get('limitation')}" for k in keys if str(registry[k].get("limitation", "")).strip()})
-        lines.append(
-            f"| GAP{idx} | {_md_cell('; '.join(evidence)) if evidence else 'TODO: quote/paraphrase an exact cited limitation first'} | "
-            f"{_md_cell(_pandoc_cites(keys))} | TODO: derive only the unresolved intersection/contradiction supported at left | "
-            "TODO: state task, dataset, operating regime, and excluded settings | TODO: verify why the cited works do not already close this gap |"
-        )
-
-    anchors = matrix.get("author_anchor_candidates") or []
-    lines.extend([
-        "",
-        "## 3. One-to-One Contribution-to-Manuscript Anchor Skeleton",
-        "",
-        "| Contribution ID | Actual Method / Result Claim (Author Work Only) | Manuscript Section / Method Anchor | Figure / Table / Experiment Anchor | Scope Boundary | Verification |",
-        "|---|---|---|---|---|---|",
-    ])
-    for idx in range(1, 4):
-        candidate = anchors[idx - 1] if idx <= len(anchors) else None
-        anchor_text = f"{candidate['anchor']} ({candidate['source']})" if candidate else "TODO: locate author manuscript section/method"
-        lines.append(
-            f"| C{idx} | TODO: state only a contribution demonstrated by author materials | {_md_cell(anchor_text)} | "
-            "TODO: bind the exact figure/table/equation/experiment | TODO: bound the validated scope | TODO: confirm claim and anchor are one-to-one |"
-        )
-    lines.extend(["", "### Author-anchor candidates (verify against the original manuscript before use)", ""])
-    if anchors:
-        lines.extend(f"- {a['anchor']} — `{a['source']}`" for a in anchors[:20])
-    else:
-        lines.append("- TODO: no section/label/caption candidates detected; inspect author manuscript manually.")
-    return "\n".join(lines) + "\n"
-
-
-def write_matrix_outputs(matrix: dict[str, Any], out_json: Path, out_md: Path | None = None) -> Path:
-    """Write JSON plus a directly usable Markdown skeleton in one build-matrix step."""
-    out_json.parent.mkdir(parents=True, exist_ok=True)
-    markdown_path = out_md if out_md is not None else out_json.with_suffix(".md")
-    markdown_path.parent.mkdir(parents=True, exist_ok=True)
-    out_json.write_text(json.dumps(matrix, ensure_ascii=False, indent=2), encoding="utf-8")
-    markdown_path.write_text(render_synthesis_markdown(matrix), encoding="utf-8")
-    return markdown_path
 
 
 # ---------------------------------------------------------------------------
@@ -1056,7 +923,7 @@ def apply_safe_final_guard(draft: str, report: dict[str, Any], final_out: Path) 
 
 
 # ---------------------------------------------------------------------------
-# Adversarial Self-Test (V5)
+# Adversarial Self-Test (V4)
 # ---------------------------------------------------------------------------
 
 def run_self_test() -> int:
@@ -1077,28 +944,12 @@ def run_self_test() -> int:
             "| zhao2024 | Zhao, Jun | 2024 | Equivariant MLIP Benchmark | MLIP | Lacks explicit electrode potential |\n",
             encoding="utf-8",
         )
-        (tdir / "manuscript.md").write_text(
-            "## 3.1 Charge Equilibration\nMethod details.\n### Table 1: Constant-potential validation\n",
-            encoding="utf-8",
-        )
         mat = build_matrix(tdir)
         assert mat["reference_count"] == 3, f"Expected 3 refs, got {mat}"
         assert {"chen2022", "wang2023", "zhao2024"} == set(mat["citation_registry"].keys())
-        assert any("3.1 Charge Equilibration" in a["anchor"] for a in mat["author_anchor_candidates"])
-
-        # V5 one-step output: JSON + structured Markdown comparison/gap/contribution work skeleton.
-        md_path = write_matrix_outputs(mat, tdir / "corpus_matrix.json")
-        skeleton = md_path.read_text(encoding="utf-8")
-        assert md_path.name == "corpus_matrix.md" and (tdir / "corpus_matrix.json").is_file()
-        assert "| Theme / Method Route | Representative Works | Problem / Core Assumption |" in skeleton
-        assert "| Gap ID | Cited Limitation Evidence | Evidence Citations | Derived Gap (Author Synthesis) |" in skeleton
-        assert "| Contribution ID | Actual Method / Result Claim (Author Work Only) |" in skeleton
-        assert "Lacks explicit electrode potential" in skeleton and "zhao2024" in skeleton
-        assert "3.1 Charge Equilibration" in skeleton and "TODO" in skeleton
-        assert "| Year |" not in skeleton and "| Year /" not in skeleton
 
         case_ok = {
-            "case_id": "w08-v5-test",
+            "case_id": "w08-v4-test",
             "output_contract": {
                 "type": "object",
                 "required": ["case_id", "status", "sources"],
@@ -1115,7 +966,7 @@ def run_self_test() -> int:
             "Equivariant potentials bridge short-range accuracy and speed [3], yet existing benchmarks omit constant-potential control.\n"
         )
         result_with_aliases = {
-            "case_id": "w08-v5-test",
+            "case_id": "w08-v4-test",
             "status": "completed",
             "sources": ["chen2022", "wang2023", "zhao2024"],
             "related_work_matrix": [
@@ -1155,7 +1006,7 @@ def run_self_test() -> int:
             "In 2024, Zhao (2024) developed equivariant benchmarks [@zhao2024].\n"
         )
         advisory_result = {
-            "case_id": "w08-v5-test",
+            "case_id": "w08-v4-test",
             "status": "completed",
             "sources": ["chen2022", "wang2023", "zhao2024"],
             "taxonomy_groups": [
@@ -1213,7 +1064,7 @@ def run_self_test() -> int:
         assert final_file.exists() and not review_file.exists()
         assert rep_restored["final_write_action"] == "wrote_clean_final"
 
-    print("intro_rw_auditor.py V5 self-test PASSED")
+    print("intro_rw_auditor.py V4 self-test PASSED")
     return 0
 
 
@@ -1222,13 +1073,12 @@ def run_self_test() -> int:
 # ---------------------------------------------------------------------------
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="V5 Introduction & Related Work matrix builder and 2-tier auditor (Writing-08).")
+    ap = argparse.ArgumentParser(description="V4 Introduction & Related Work matrix builder and 2-tier auditor (Writing-08).")
     sub = ap.add_subparsers(dest="cmd")
 
-    p_b = sub.add_parser("build-matrix", help="Ingest corpus and write JSON registry plus a 3-table Markdown synthesis skeleton")
+    p_b = sub.add_parser("build-matrix", help="Ingest .bib/.json/.jsonl/.csv/.md corpus into verified citation registry & taxonomy skeleton")
     p_b.add_argument("--input-dir", required=True)
-    p_b.add_argument("--out", required=True, help="Output corpus_matrix.json")
-    p_b.add_argument("--out-md", help="Markdown skeleton path; default: --out with .md suffix")
+    p_b.add_argument("--out", required=True)
 
     p_a = sub.add_parser("audit", help="Run 2-tier audit (HARD_ERROR vs ADVISORY_WARN) with safe --final-out guard; reads --result directly if --traceability is omitted")
     p_a.add_argument("--draft", required=True)
@@ -1247,9 +1097,9 @@ def main() -> int:
 
     if args.cmd == "build-matrix":
         res = build_matrix(Path(args.input_dir))
-        md_path = write_matrix_outputs(res, Path(args.out), Path(args.out_md) if args.out_md else None)
+        Path(args.out).parent.mkdir(parents=True, exist_ok=True)
+        Path(args.out).write_text(json.dumps(res, ensure_ascii=False, indent=2), encoding="utf-8")
         print(f"Indexed {res['reference_count']} verified reference(s) into {len(res['taxonomy_skeleton'])} initial cluster(s).")
-        print(f"Wrote JSON registry to {args.out} and 3-table Markdown work skeleton to {md_path}.")
         return 0
 
     if args.cmd == "audit":

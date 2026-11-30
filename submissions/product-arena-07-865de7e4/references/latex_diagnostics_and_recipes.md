@@ -1,4 +1,4 @@
-# Publication-Grade LaTeX Authoring Recipes, Load-Order Rules & Diagnostics (`writing-latex-compiler` V5)
+# Publication-Grade LaTeX Authoring Recipes, Load-Order Rules & Diagnostics (`writing-latex-compiler` V4)
 
 ## 1. Publication-Grade Authoring Playbook (Copy-Ready Recipes)
 
@@ -78,34 +78,3 @@
 - **Auto-Master Discovery**: Pass `--project-root /app/work/project` (with `--tex` optional); `build` automatically discovers the master `.tex` containing `\documentclass` + `\begin{document}` while excluding `\input`-only chapter fragments and `subfiles` children.
 - **BibTeX / BibLaTeX**: `engine` -> `bibtex`/`biber` (triggered automatically from `.aux`/`.bcf`) -> repeat `engine` until `.aux`/`.bbl`/`.toc`/`.out` SHA-256 hashes stabilize AND `.log` has zero rerun signals.
 - Always compiles with `-no-shell-escape -interaction=nonstopmode -file-line-error` inside an isolated temporary workspace preserving relative paths.
-
----
-
-## 4. V5 Non-Multimodal PDF Geometry & Font Audit
-
-`build` automatically audits every successfully copied PDF and writes `<out-dir>/pdf_layout_audit.json`; the same object is embedded as `build_report.pdf_layout_audit`. For an existing PDF, run:
-
-```bash
-python3 -B /skills/weekly-skill/scripts/latex_build_and_audit.py pdf-audit \
-  --pdf /app/output/main.pdf \
-  --out /app/work/pdf_layout_audit.json
-```
-
-### Backends and honest degradation
-
-1. **PyMuPDF (`fitz`)**: preferred page rectangle + text-span bbox/font/size backend.
-2. **Poppler `pdftotext -bbox-layout`**: standard-library XML parsing fallback for page/word bboxes; it cannot provide font sizes, so size fields are `null` rather than invented.
-3. **Poppler `pdffonts`**: parses variable-width font rows and records `embedded`, `subset`, and `to_unicode`; absence produces `font_audit.status: "unavailable"` and a limitation.
-4. No third-party Python package is mandatory. If no geometry backend exists, the audit returns `status: "partial"` with rc=0 for an existing input and makes no layout-pass claim. A missing PDF or failure of every available geometry backend is an objective input/audit error with rc=1.
-
-### Metrics and anti-false-positive policy
-
-| Check | Deterministic signal | Severity / action |
-|---|---|---|
-| `text_bbox_page_overflow` | Observed text bbox exceeds page rectangle by **> 2 pt** | `ADVISORY_WARN`; distinguish actual clipping from intentional bleed before editing |
-| `malformed_text_bbox` | Non-finite, inverted, or incomplete backend bbox | `ADVISORY_WARN`; inspect extraction/backend and PDF |
-| `extreme_font_size_risk` | `<4 pt`, or `>max(36 pt, 4× page median)` below top 20% with at least 8 sized items | `ADVISORY_WARN`; normal titles and 7 pt footnotes are not flagged |
-| `missing_glyph_or_broken_tounicode_risk` | At least 2 PUA/CID signals or any U+FFFD in extracted page text | `ADVISORY_WARN`; CJK/Greek Unicode alone is never an error signal |
-| `font_not_embedded` | `pdffonts` row has `emb=no` | `ADVISORY_WARN`; portability/substitution risk, not automatic rc=1 |
-
-Warnings are capped at 200 detailed entries, while per-page counts retain all detections. Geometry/font warnings never change a successful build's `passed` flag. They direct visual review to exact pages/bboxes instead of replacing that review. PDF text extraction cannot prove semantic correctness, detect every `.notdef` rendering failure, or judge figure pixels; retain PNG inspection and source/material reconciliation.

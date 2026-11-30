@@ -1,10 +1,10 @@
-# Schema, Routing Rules & QA Checklist (`reading-pdf-parser` v5.0)
+# Schema, Routing Rules & QA Checklist (`reading-pdf-parser` v4.0)
 
 ## 1. Document Structure IR (`document_structure.json`)
 
 ```json
 {
-  "schema_version": "reading-pdf-parser/v5",
+  "schema_version": "reading-pdf-parser/v4",
   "source_file": "paper.pdf",
   "backend_used": "pymupdf|pdfplumber|pdftotext|text_fallback|unavailable",
   "page_count": 12,
@@ -91,35 +91,6 @@
   "garbled_provenance": [
     {"page": 3, "bbox": [52.0, 150.0, 298.0, 178.0], "original_text": "(cid:12)(cid:13)"}
   ],
-  "layout_quality_report": "/app/output/layout_quality_report.md",
-  "layout_quality": {
-    "schema_version": "reading-pdf-parser/layout-quality/v5",
-    "severity_policy": "All layout anomalies are ADVISORY_WARN and do not change parse exit status.",
-    "pages": [
-      {
-        "page": 1, "page_width_pt": 595.0, "page_height_pt": 842.0,
-        "coverage_status": "checked_pre_recovery", "coverage_ratio": 0.9918,
-        "raw_non_ws_chars": 1820, "parsed_non_ws_chars": 1805, "missing_line_count": 0,
-        "geometry_source": "pymupdf_spans|pdfplumber_chars|unavailable",
-        "font_size_min_pt": 7.0, "font_size_median_pt": 10.0, "font_size_max_pt": 18.0,
-        "text_bbox_overflow_count": 0, "malformed_text_bbox_count": 0,
-        "extreme_font_size_count": 0, "missing_glyph_risk": false
-      }
-    ],
-    "continuation_pairs": [
-      {
-        "pair_id": "table_pair_1", "previous_table_id": "t_p3_1", "previous_page": 3,
-        "continuation_table_id": "t_p4_1", "continuation_page": 4,
-        "status": "candidate_requires_review", "auto_merged": false,
-        "evidence": {"adjacent_pages": true, "column_count_match": true, "previous_near_bottom": true, "current_near_top": true, "header_jaccard": 1.0, "explicit_continues_prev": true}
-      }
-    ],
-    "unpaired_continuation_tables": [],
-    "equation_index": [{"eq_id": "eq_1", "page": 2, "number": "(1)", "bbox": [72.0, 340.0, 285.0, 368.0], "latex_balanced": true}],
-    "formula_page_index": {"2": ["eq_1"]},
-    "anomalies": [{"severity": "ADVISORY_WARN", "category": "text_bbox_page_overflow", "page": 4, "bbox": [50.0, 100.0, 600.0, 114.0], "overflow_pt": 5.0}],
-    "limitations": []
-  },
   "uncertainty": []
 }
 ```
@@ -147,24 +118,3 @@
    - Flag `continues_prev: true` when a table begins near top (`y0 < 0.22 * H`) immediately after a prior page's table ending near bottom (`y1 > 0.75 * H`) with identical column count.
 6. **Flexible Contract Validation (`validate_output.py`)**:
    - `--structure` is optional: validates `result.json` directly against `/input/case.json` `output_contract` (including direct PUA/CID garble detection) even when a case does not require `document_structure.json`.
-
-## 3. V5 One-Step Layout Quality Report
-
-Every successful `parse` invocation writes `layout_quality_report.md` beside `--out-md`, or to explicit `--layout-report`. The IR also embeds the same data in `layout_quality` and records `layout_quality_report` as its path.
-
-1. **Every-page coverage table**:
-   - Native-text pages inherit the V4 pre-recovery reconciliation result. `coverage_status="checked_pre_recovery"` prevents the automatically appended fallback lines from hiding the original gap.
-   - Sparse, image-only, or OCR-routed pages without sufficient native text use `coverage_status="not_applicable_sparse_or_no_native_text"` and `coverage_ratio=null`; they are never reported as artificial 0% coverage.
-2. **Continuation pairs**:
-   - Required signals: adjacent physical pages, identical nonzero column count, previous bbox bottom >75% of its page height, current bbox top <22% of its page height.
-   - Each pair records both table IDs/pages, header Jaccard, original `continues_prev`, `status="candidate_requires_review"`, and `auto_merged=false`.
-   - Original flags without a conservative match appear in `unpaired_continuation_tables[]`. No pair is semantic proof and no cells/rows are changed by the reporter.
-3. **Formula/page index**:
-   - `equation_index[]` contains equation ID, physical PDF page, printed number, bbox, and LaTeX balance; `formula_page_index` groups IDs by page. It is an index, not a claim of mathematical understanding.
-4. **Non-multimodal geometric/font signals**:
-   - `text_bbox_page_overflow`: backend-observed non-whitespace text exceeds its page rectangle by >2 pt. The tolerance absorbs minor font-metric excursions; intentional bleed remains a review decision.
-   - `malformed_text_bbox`: non-finite, inverted, or incomplete backend coordinates; synthetic fallback bboxes are excluded.
-   - `extreme_font_size_risk`: size <4 pt, or size >max(36 pt, 4× page median) below the top 20% of a page with at least 8 sized items. Ordinary titles and 7 pt footnotes are intentionally quiet.
-   - `missing_glyph_or_broken_tounicode_risk`: strong PUA/CID signal from the V4 detector or any U+FFFD. Normal CJK, Greek, math symbols, and font names alone do not trigger it.
-   - Detailed anomalies are capped at 200; per-page counts still include all detections. Every anomaly has `severity="ADVISORY_WARN"` and does not change parse rc=0.
-5. **Backend limits**: PyMuPDF supplies span geometry/font/size; pdfplumber supplies character geometry/font/size. `pdftotext`-only and plain-text fallbacks report geometry `unavailable` rather than treating synthetic coordinates as measured evidence.

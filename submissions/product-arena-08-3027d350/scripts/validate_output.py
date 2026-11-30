@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Deterministic Harbor output & provenance auditor for Reading-01 (reading-pdf-parser V5, V4-compatible).
+"""Deterministic Harbor output & provenance auditor for Reading-01 (reading-pdf-parser V4).
 
 Adapts cleanly to arbitrary output_contract schemas in /input/case.json with --structure optional:
 - Always validates case_id exact value/type match, required output_contract fields, status validity
@@ -192,7 +192,7 @@ def run_self_test() -> int:
     r2 = audit_result(case_ok, res_bad, struct_bad)
     assert not r2["passed"] and r2["error_count"] >= 4, f"Expected >=4 failures, got {r2}"
 
-    print("validate_output.py V5 self-test PASSED (V4-compatible optional --structure, custom contracts, direct garble & IR checks verified)")
+    print("validate_output.py V4 self-test PASSED (optional --structure, custom contracts, direct garble & IR checks verified)")
     return 0
 
 

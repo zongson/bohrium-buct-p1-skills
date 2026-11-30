@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Zero-dependency Methods & Experiments multi-format extractor (planned vs observed + exact Fraction SI equivalence), bidirectional table-vs-prose reconciler, & 6-pillar reproducibility auditor (Writing-09 V5)."""
+"""Zero-dependency Methods & Experiments multi-format extractor (planned vs observed + exact Fraction SI equivalence), bidirectional table-vs-prose reconciler, & 6-pillar reproducibility auditor (Writing-09 V4)."""
 
 from __future__ import annotations
 
@@ -211,8 +211,7 @@ LEAKAGE_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
         "test_set_tuning_leakage",
         re.compile(
             r"(?:tun(?:e|ed|ing)|select(?:ed|ing)?|optimiz(?:e|ed|ing)|early[- ]stop(?:ping|ped)?|choos(?:e|ing))[^.\n]{0,80}\b(?:on|using|via|with)\s+(?:the\s+)?test\s+(?:set|split|data)"
-            r"|\btest\s+(?:set|split|data)\b[^.\n]{0,60}\b(?:used\s+(?:to|for)|for)\s+(?:select(?:ing)?|tun(?:e|ing)|optimiz(?:e|ing)|early[- ]stop(?:ping)?|model\s+selection|hyperparameter\s+selection)"
-            r"|在测试集上(?:调参|选择超参|早停|寻优)|利用测试集(?:调参|选择模型)|根据测试集(?:调参|选择模型)",
+            r"|在测试集上(?:调参|选择超参|早停|寻优)|利用测试集(?:调参|选择模型)",
             re.I,
         ),
     ),
@@ -240,19 +239,8 @@ BOILERPLATE_LIMITATION_RE = re.compile(
 )
 
 MISSING_MARKER_RE = re.compile(r"\[MISSING:\s*author_confirm(?:\s*[-:]\s*([^\]]+))?\]", re.I)
-LEAKAGE_NEGATION_RE = re.compile(
-    r"(?:\b(?:not|never|no|without|avoid(?:ed|ing)?|prevent(?:ed|ing)?|prohibit(?:ed|ing)?)\b|未|不|避免|禁止|防止|杜绝)"
-    r"(?:\W+[\w\u4e00-\u9fff]+){0,6}\W*$",
-    re.I,
-)
 
-
-def _is_negated_leakage(line: str, match_start: int) -> bool:
-    """Suppress explicit safety statements such as 'not tuned on the test set'."""
-    prefix = line[max(0, match_start - 72) : match_start]
-    return bool(LEAKAGE_NEGATION_RE.search(prefix))
-
-# Benign structural/reference exemptions for zero-false-positive prose number auditing (V5)
+# Benign structural/reference exemptions for zero-false-positive prose number auditing (V4)
 FILE_LINE_REF_RE = re.compile(r"[A-Za-z0-9_./\-]+\.[a-zA-Z]{1,6}:\d+")
 SECTION_OBJ_REF_RE = re.compile(
     r"\b(?:Sections?|Secs?\.|Tables?|Tabs?\.|Figures?|Figs?\.|Eqs?\.|Equations?|Steps?|Algorithms?|Algs?\.|Appendix|Appendices|Listings?|Phases?|Passes|Pass|Pillars?|Stages?|Cases?|Parts?|Questions?|Q)\s*"
@@ -531,38 +519,13 @@ def extract_facts(input_dir: Path) -> dict[str, Any]:
                 return (o["canonical_dimension"], o["canonical_value_exact"])
             return ("string", o["raw_value"].lower())
 
-        def canon_sigs(o: dict[str, Any]) -> set[tuple[str, str]]:
-            """Include exact percent/decimal aliases without using floating-point comparison."""
-            if o["is_numeric"]:
-                pq = parse_quantity(o["raw_value"])
-                if pq is not None:
-                    return quantity_equiv_sigs(pq)
-            return {canon_sig(o)}
-
-        # Connected components prevent both false conflicts (0.125 == 12.5%) and
-        # transitive over-merging when a third, genuinely different value occurs.
-        equiv_groups: list[dict[str, Any]] = []
-        for occ in uniq:
-            occ_sigs = canon_sigs(occ)
-            matched = [g for g in equiv_groups if g["sigs"] & occ_sigs]
-            if not matched:
-                equiv_groups.append({"sigs": set(occ_sigs), "occurrences": [occ]})
-                continue
-            merged_sigs = set(occ_sigs)
-            merged_occs = [occ]
-            for group in matched:
-                merged_sigs |= group["sigs"]
-                merged_occs.extend(group["occurrences"])
-                equiv_groups.remove(group)
-            equiv_groups.append({"sigs": merged_sigs, "occurrences": merged_occs})
-
         sigs = {canon_sig(o) for o in uniq}
         raw_vals = sorted({o["raw_value"] for o in uniq})
         stages = sorted({o["origin_stage"] for o in uniq})
 
-        if len(equiv_groups) == 1:
+        if len(sigs) == 1:
             if len(raw_vals) > 1:
-                only_sig = canon_sig(uniq[0])
+                only_sig = next(iter(sigs))
                 sample_o = uniq[0]
                 equivalent_units.append({
                     "parameter": k,
@@ -575,17 +538,11 @@ def extract_facts(input_dir: Path) -> dict[str, Any]:
                     "occurrences": uniq,
                 })
         else:
-            planned_groups = {
-                idx for idx, group in enumerate(equiv_groups)
-                if any(o["origin_stage"] == "planned" for o in group["occurrences"])
-            }
-            observed_groups = {
-                idx for idx, group in enumerate(equiv_groups)
-                if any(o["origin_stage"] == "observed" for o in group["occurrences"])
-            }
+            planned_sigs = {canon_sig(o) for o in uniq if o["origin_stage"] == "planned"}
+            observed_sigs = {canon_sig(o) for o in uniq if o["origin_stage"] == "observed"}
             dims = {s[0] for s in sigs if s[0] != "string"}
 
-            if planned_groups and observed_groups and planned_groups != observed_groups:
+            if planned_sigs and observed_sigs and planned_sigs != observed_sigs:
                 ctype = "planned_vs_observed_drift"
                 sev = "high"
             elif len(dims) > 1:
@@ -831,7 +788,7 @@ def audit_draft(
                 f"(planned={c.get('planned_values')}, observed={c.get('observed_values')})."
             )
 
-    # 3. Bidirectional Markdown Table-vs-Prose & Table-vs-Facts Numeric Reconciliation (V5)
+    # 3. Bidirectional Markdown Table-vs-Prose & Table-vs-Facts Numeric Reconciliation (V4)
     facts_params: dict[str, list[dict[str, Any]]] = facts.get("parameters") or {}
     table_params, table_lines = parse_markdown_table_params(draft)
     candidate_keys = set(table_params.keys()) | set(facts_params.keys())
@@ -887,7 +844,7 @@ def audit_draft(
                         f"table has '{te['raw_value']}' while source artifacts record {f_raws}."
                     )
 
-    # 4. Ungrounded prose-number detector (exact Fraction + SI equivalence + V5 benign exemptions!)
+    # 4. Ungrounded prose-number detector (exact Fraction + SI equivalence + V4 benign exemptions!)
     known_canon: set[tuple[str, str]] = {
         (str(pair[0]), str(pair[1])) for pair in (facts.get("artifact_canonical_quantities") or [])
     }
@@ -995,12 +952,9 @@ def audit_draft(
     leakage_warnings: list[dict[str, Any]] = []
     for lineno, line in enumerate(draft.splitlines(), start=1):
         for kind, pat in LEAKAGE_PATTERNS:
-            for leak_match in pat.finditer(line):
-                if _is_negated_leakage(line, leak_match.start()):
-                    continue
+            if pat.search(line):
                 leakage_warnings.append({"kind": kind, "line": lineno, "context": line.strip()[:140]})
                 warnings.append(f"Data leakage red flag ({kind}) at line {lineno}: {line.strip()[:100]}")
-                break
 
     if ("train" in draft_low or "训练" in draft) and not re.search(r"\b(test|eval|validation|val)\b|测试|验证|评估", draft, re.I):
         leakage_warnings.append({"kind": "missing_eval_separation", "line": 0, "context": "Training protocol described without explicit validation/test separation."})
@@ -1082,13 +1036,11 @@ def run_self_test() -> int:
             "lr: 1e-4\n"
             "window: 6 s\n"
             "batch_size: 64\n"
-            "dropout: 0.125\n"
-            "memory: 1 GiB\n"
             "epochs: 50\n",
             encoding="utf-8",
         )
         (p / "logs" / "run_01.log").write_text(
-            "[INFO] timeout=6000 ms weight_decay=1e-3 lr=3e-4 window=12 s batch_size=64 dropout=12.5% memory=1024 MiB val_acc=0.912\n",
+            "[INFO] timeout=6000 ms weight_decay=1e-3 lr=3e-4 window=12 s batch_size=64 val_acc=0.912\n",
             encoding="utf-8",
         )
 
@@ -1099,9 +1051,6 @@ def run_self_test() -> int:
         # 1. Exact SI equivalence: 6 s == 6000 ms AND 0.001 == 1e-3 -> NO conflict!
         assert "timeout" in equiv_keys and "timeout" not in conflict_map, f"Expected timeout equivalence: {facts}"
         assert "weight_decay" in equiv_keys and "weight_decay" not in conflict_map, f"Expected weight_decay equivalence: {facts}"
-        # V5 adversarial exact equivalence: decimal/percent and IEC units must not become drift.
-        assert "dropout" in equiv_keys and "dropout" not in conflict_map, f"Expected 0.125 == 12.5%: {facts}"
-        assert "memory" in equiv_keys and "memory" not in conflict_map, f"Expected 1 GiB == 1024 MiB: {facts}"
 
         # 2. Real conflicts & planned vs observed separation: lr (1e-4 vs 3e-4) and window (6 s vs 12 s)
         assert "learning_rate" in conflict_map and conflict_map["learning_rate"]["conflict_type"] == "planned_vs_observed_drift", conflict_map
@@ -1155,21 +1104,12 @@ def run_self_test() -> int:
         assert "60 s" in ug_texts and "99.7%" in ug_texts, ug_texts
         assert any(lw["kind"] == "test_set_tuning_leakage" for lw in r_bad["leakage_warnings"]), r_bad["leakage_warnings"]
 
-        # 6. High-value adversarial leakage polarity/order: explicit prevention is safe;
-        #    passive reverse-order test-set selection is a real leak.
-        safe_leakage_draft = good_draft + "\nHyperparameters were not tuned on the test set; test data remained held out.\n"
-        r_safe_leak = audit_draft(facts, safe_leakage_draft)
-        assert not r_safe_leak["leakage_warnings"], f"Negated safety statement must not be flagged: {r_safe_leak['leakage_warnings']}"
-        passive_leak_draft = good_draft + "\nThe test set was used to select the best checkpoint.\n"
-        r_passive_leak = audit_draft(facts, passive_leak_draft)
-        assert any(x["kind"] == "test_set_tuning_leakage" for x in r_passive_leak["leakage_warnings"]), r_passive_leak["leakage_warnings"]
-
-    print("methods_extractor_auditor.py V5 self-test PASSED")
+    print("methods_extractor_auditor.py V4 self-test PASSED")
     return 0
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="Methods & Experiments fact extractor (planned vs observed + SI Fraction equivalence), table-vs-prose reconciler & 6-pillar auditor (Writing-09 V5).")
+    ap = argparse.ArgumentParser(description="Methods & Experiments fact extractor (planned vs observed + SI Fraction equivalence), table-vs-prose reconciler & 6-pillar auditor (Writing-09 V4).")
     sub = ap.add_subparsers(dest="cmd")
 
     p_ex = sub.add_parser("extract", help="Extract parameters (planned vs observed), SI equivalences, and conflicts with file:line provenance")

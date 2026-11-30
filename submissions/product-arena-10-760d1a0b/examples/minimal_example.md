@@ -1,6 +1,6 @@
-# Minimal Runnable Example — V5 Direct 3-Step Pipeline (`示例 — 非正式评测答案`)
+# Minimal Runnable Example — V4 Direct 3-Step Pipeline (`示例 — 非正式评测答案`)
 
-> **DISCLAIMER / 声明**: This document is a **synthetic minimal example (`示例 — 非正式评测答案`)** illustrating the dual-paper input structure, exact V5 3-step direct-on-output CLI invocation (`ingest` → `align` + `query --auto --write-back` → `audit` + `verify_contract.py`), and Harbor `result.json` contract for `reading-literature-kg`. It uses fabricated toy papers (`doi:10.0000/demo-p1`, `doi:10.0000/demo-p2`) and is **NOT** derived from or substituting for any official Harbor evaluation case.
+> **DISCLAIMER / 声明**: This document is a **synthetic minimal example (`示例 — 非正式评测答案`)** illustrating the dual-paper input structure, exact V4 3-step direct-on-output CLI invocation (`ingest` → `align` + `query --auto --write-back` → `audit` + `verify_contract.py`), and Harbor `result.json` contract for `reading-literature-kg`. It uses fabricated toy papers (`doi:10.0000/demo-p1`, `doi:10.0000/demo-p2`) and is **NOT** derived from or substituting for any official Harbor evaluation case.
 
 ---
 
@@ -18,7 +18,7 @@
 
 ---
 
-## 2. Exact V5 3-Step Direct CLI Invocation (100% Parity with `scripts/`)
+## 2. Exact V4 3-Step Direct CLI Invocation (100% Parity with `scripts/`)
 
 ### Step 1: Schema-Adaptive Corpus Ingestion
 ```bash
@@ -26,7 +26,7 @@ python3 -B /skills/weekly-skill/scripts/kg_engine.py ingest \
   --input-dir /tmp/demo_input \
   --out /app/work/corpus_index.json
 ```
-Produces `/app/work/corpus_index.json` with isolated per-paper metadata (`primary` vs `secondary`), `locator_type: "jats_paragraph_id"`, `has_pdf_pages: false`, `duplicate_format_groups`, and indexed `(source_id, paragraph_id) -> text` units. V5 also embeds `shared_entity_candidates[]` / `alignment_suggestions[]` and writes `/app/work/shared_entity_candidates.md` (or `--candidates-out <path>`): rows show cross-paper frequencies and verbatim anchors, all `candidate` with `auto_merge: false`, never an automatic merge.
+Produces `/app/work/corpus_index.json` with isolated per-paper metadata (`primary` vs `secondary`), `locator_type: "jats_paragraph_id"`, `has_pdf_pages: false`, `duplicate_format_groups` flagging `secondary-material.json` + `secondary-publisher.xml` as same-paper twins, and indexed `(source_id, paragraph_id) -> text` units.
 
 ### Step 2: Draft `/app/output/result.json` Directly + Run `align` & 1-Command `query --auto --write-back`
 Write the graph directly into `/app/output/result.json` matching `/tmp/demo_input/case.json`'s `output_contract` (supports either top-level `nodes`/`edges` OR wrapped `knowledge_graph: {entities, relations}`), then run:

@@ -1,15 +1,13 @@
-# Writing-08｜引言与相关工作写作 (`writing-intro-related-work` v5.0)
+# Writing-08｜引言与相关工作写作 (`writing-intro-related-work` v4.0)
 
 面向学术论文引言（Introduction）与相关工作（Related Work）写作任务的**零外部依赖、三表证据脊梁 + 2 级严控审计（`HARD_ERROR` vs `ADVISORY_WARN`）** Harbor Skill，系统解决“立得住、分得清、说得实、对得上”四大写作痛点，同时杜绝因风格提示误删已核验成品。
 
 ## 核心架构：三表脊梁 + 2 级严控审计
 
 ### 1. 三表证据脊梁 (3-Table Evidence Backbone)
-1. **Multi-Dimensional Related Work Comparison Matrix**：`Theme / Method Route | Representative Works | Problem / Core Assumption | Data / Evaluation | Strength / Trade-off | Concrete Limitation | Evidence Source`
-2. **Evidence-Derived Research Gap Table**：`Gap ID | Cited Limitation Evidence | Evidence Citations | Derived Gap (Author Synthesis) | Applicability Boundary | Why Unresolved / Verification`
-3. **1-to-1 Contribution-to-Manuscript Anchor Matrix**：`Contribution ID | Actual Method / Result Claim | Manuscript Section / Method Anchor | Figure / Table / Experiment Anchor | Scope Boundary | Verification`
-
-`build-matrix` 一步同时写出 `corpus_matrix.json` 与默认同名 `corpus_matrix.md`；后者直接包含上述三张带列结构的草表及真实稿件锚点候选。`TODO` 仅表示必须从原始材料核实补全，不是预制答案，遗留到终稿会被硬错审计阻断。
+1. **Multi-Dimensional Related Work Comparison Matrix**：`Theme/Axis | Representative Works | Core Assumption | Strength | Concrete Limitation`
+2. **Evidence-Derived Research Gap Table**：`Gap ID | Derived From Cited Limitations | Applicability Boundary | Why Unresolved`
+3. **1-to-1 Contribution-to-Manuscript Anchor Matrix**：`Contribution | Concrete Claim | Manuscript Section/Method/Table/Fig | Scope Boundary`
 
 ### 2. 严格 2 级门禁分离 (`scripts/intro_rw_auditor.py`)
 
@@ -31,10 +29,10 @@
 
 ```text
 .
-├── SKILL.md                                     # Agent 执行主规范（v5.0 三表脊梁 + 3 命令 SOP + 2 级审计）
+├── SKILL.md                                     # Agent 执行主规范（v4.0 三表脊梁 + 3 命令 SOP + 2 级审计）
 ├── README.md                                    # 项目说明、2 级门禁表与本地自测指南
 ├── scripts/
-│   ├── intro_rw_auditor.py                      # V5 跨格式文献矩阵构建与 2 级严控审计引擎
+│   ├── intro_rw_auditor.py                      # V4 跨格式文献矩阵构建与 2 级严控审计引擎
 │   └── verify_contract.py                       # Harbor output_contract 递归校验器
 ├── references/
 │   ├── field_checklist.md                       # 三表证据脊梁、2 级门禁与安全写盘现场核对卡
@@ -55,10 +53,9 @@ python3 -B scripts/verify_contract.py --self-test
 ## CLI 速查（仅 3 条核心命令，与 `--help` 100% 一致）
 
 ```bash
-# 1. 跨格式解析文献池；一步生成 JSON 注册表和默认 corpus_matrix.md 三表草拟
+# 1. 跨格式解析 .bib/.json/.jsonl/.csv/.md 文献池并生成分类骨架
 python3 scripts/intro_rw_auditor.py build-matrix \
   --input-dir /input --out /app/work/corpus_matrix.json
-# 可选：--out-md /app/work/synthesis_skeleton.md
 
 # 2. 2 级自动审计 + 安全写盘（可直接读 --result，--traceability 可选）
 python3 scripts/intro_rw_auditor.py audit \

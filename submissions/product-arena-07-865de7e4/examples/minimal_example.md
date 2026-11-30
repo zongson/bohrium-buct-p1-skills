@@ -1,6 +1,6 @@
-# Minimal Invocation Example — Writing-13 (`writing-latex-compiler` V5)
+# Minimal Invocation Example — Writing-13 (`writing-latex-compiler` V4)
 
-> **示例 — 非正式评测答案（Synthetic Example Only）**：以下为最小合成调用样例，演示 V5 双模式、自动主文件发现、容器字体替换建议、SHA-256 收敛、自动/独立 PDF 几何与字体审计及契约校验，不代表任何正式评测案例或答案。
+> **示例 — 非正式评测答案（Synthetic Example Only）**：以下为最小合成调用样例，演示 V4 双模式（从零写作 / 已有工程修复）、自动主文件发现（无需硬编码 `--tex`）、容器字体替换建议、SHA-256 收敛与契约校验流程，不代表任何正式评测案例或答案。
 
 ## 1. Exact CLI Invocation Pipeline (与脚本 100% 一致，自动发现主 `.tex`)
 
@@ -15,7 +15,7 @@ python3 /skills/weekly-skill/scripts/latex_build_and_audit.py static-audit \
   --project-root /app/work/project \
   --out /app/work/static_audit.json
 
-# 3. 隔离式多遍 SHA-256 收敛编译 + 自动 PDF bbox/缺字/字体嵌入审计 + PNG 渲染
+# 3. 隔离式多遍 SHA-256 收敛编译 + 自动字体/溢出修复提示 + PNG 渲染
 python3 /skills/weekly-skill/scripts/latex_build_and_audit.py build \
   --project-root /app/work/project \
   --out-dir /app/output \
@@ -24,20 +24,14 @@ python3 /skills/weekly-skill/scripts/latex_build_and_audit.py build \
   --bib auto \
   --max-passes 6 \
   --timeout 180 \
-  --pass-timeout 90 \
   --report /app/work/build_report.json
 
-# 4. 独立复核 PDF（build 已自动写 /app/output/pdf_layout_audit.json；启发式警告默认 rc=0）
-python3 -B /skills/weekly-skill/scripts/latex_build_and_audit.py pdf-audit \
-  --pdf /app/output/main.pdf \
-  --out /app/work/pdf_layout_audit.json
-
-# 5. (按需) 独立解析 .log/.blg 根因与 CJK 字体建议
+# 4. (按需) 独立解析 .log/.blg 根因与 CJK 字体建议
 python3 /skills/weekly-skill/scripts/latex_build_and_audit.py parse-log \
   --log /app/output/main.log \
   --out /app/work/log_diag.json
 
-# 6. Harbor 输出契约校验
+# 5. Harbor 输出契约校验
 python3 /skills/weekly-skill/scripts/verify_contract.py \
   /input/case.json \
   /app/output/result.json
@@ -61,16 +55,6 @@ python3 /skills/weekly-skill/scripts/verify_contract.py \
   "pdf_created": true,
   "pdf_sha256": "example_sha256_of_compiled_pdf",
   "pdf_page_count": 4,
-  "pdf_layout_audit_path": "/app/output/pdf_layout_audit.json",
-  "layout_warning_count": 0,
-  "pdf_layout_audit": {
-    "passed": true,
-    "status": "completed",
-    "error_count": 0,
-    "warning_count": 0,
-    "geometry": {"summary": {"page_count": 4, "pages_with_text_bbox_overflow": 0, "pages_with_missing_glyph_risk": 0, "pages_with_extreme_font_size": 0}},
-    "font_audit": {"status": "checked", "not_embedded_fonts": []}
-  },
   "max_overfull_pt": 0.0,
   "overfull_locations": [],
   "suggested_cjk_font_replacement": null,

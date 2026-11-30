@@ -78,10 +78,6 @@ Select genre from `/input/case.json` or `task.md`. If unspecified, default to **
 
 ## 4. Protected Tokens & Terminology Governance
 
-### 4.0 V5 Pre-Audit Lock Manifest
-
-Run `polish_auditor.py pre-audit --input <original> [--glossary <glossary.json>] --out <pre_audit.json>` before editing. Reuse its `sentences[].sent_id` in the revision ledger and treat every item under `anchors` (`hedges`, `strong_claims`, `scope_markers`, `negations`, `numeric_units`, `formulas`, `citations`, `cross_references`, `code_urls`) as a conservation candidate. `locked_terms` expands explicit `locked`, `entries[]`, and `banned` rules with exact sentence occurrences; zero-occurrence rules remain visible for later editing. Negation `scope_window` is clause-like and heuristic (`HEURISTIC_NEEDS-LLM`), never a semantic pass/fail decision. The command is `ADVISORY_ONLY`, returns rc=0 after a successful read/write, and does not generate polished text.
-
 ### 4.1 Three-Tier Protected Token Policy
 - **Tier A (Auto-Protected — Verbatim Conservation Mandatory)**:
   - LaTeX commands & environments: `\cite*{}`, `\ref{}`, `\eqref{}`, `\autoref{}`, `\cref{}`, `\label{}`, `\url{}`, `\href{}{}`, math (`$...$`, `$$...$$`, `\(...\)`, `\[...\]`, `equation`/`align`), `verbatim`/`lstlisting`/`minted`.

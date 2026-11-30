@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Zero-dependency multi-backend scientific PDF parser toolkit (V5) for Reading-01.
+"""Zero-dependency multi-backend scientific PDF parser toolkit (V4) for Reading-01.
 
 Synthesizes production patterns from opendatalab/MinerU, docling-project/docling,
 datalab-to/marker, and pymupdf/pymupdf4llm into a pure-stdlib + optional-backend CLI:
@@ -7,8 +7,7 @@ datalab-to/marker, and pymupdf/pymupdf4llm into a pure-stdlib + optional-backend
   - parse: XY-Cut with sparse-2-col guard, safer header/footer filter (protects footnotes,
            captions, equations & sentence continuations), booktabs/whitespace table recovery,
            internal-text deduplication, selective OCR overlay, page-level coverage
-           reconciliation & missing-line auto-recovery, formula/heading tree, plus an
-           automatic layout_quality_report.md with continuation pairs and geometric risks
+           reconciliation & missing-line auto-recovery, and formula/heading tree
   - render: render suspect pages to PNG for visual verification via pdftoppm or fitz
 """
 
@@ -16,14 +15,12 @@ from __future__ import annotations
 
 import argparse
 import json
-import math
 import re
 import shutil
 import subprocess
 import tempfile
 from collections import Counter
 from pathlib import Path
-from statistics import median
 from typing import Any
 
 LIGATURES = {
@@ -1142,23 +1139,7 @@ def _extract_fitz_raw_lines(page: Any) -> list[dict[str, Any]]:
                 if not txt:
                     continue
                 bb = ln.get("bbox") or blk.get("bbox") or [0.0, 0.0, 0.0, 0.0]
-                span_items: list[dict[str, Any]] = []
-                for sp in spans:
-                    sp_text = clean_ligatures(str(sp.get("text", "")))
-                    sp_bb = sp.get("bbox") or bb
-                    if not sp_text.strip() or len(sp_bb) < 4:
-                        continue
-                    span_items.append({
-                        "text": sp_text,
-                        "bbox": [round(float(x), 3) for x in sp_bb[:4]],
-                        "size": round(float(sp.get("size", 0.0)), 3),
-                        "font": str(sp.get("font", "")),
-                    })
-                lines.append({
-                    "text": txt,
-                    "bbox": [round(float(x), 1) for x in bb[:4]],
-                    "spans": span_items,
-                })
+                lines.append({"text": txt, "bbox": [round(float(x), 1) for x in bb[:4]]})
     except Exception:
         pass
     return lines
@@ -1397,8 +1378,6 @@ def extract_pdf_pages(
                     "page_h": ph,
                     "raw_text": raw_native_text,
                     "raw_lines": raw_native_lines,
-                    "layout_items": [sp for ln in raw_native_lines for sp in (ln.get("spans") or [])],
-                    "geometry_source": "pymupdf_spans",
                     "is_native": len(re.sub(r"\s+", "", raw_native_text)) >= 40 and not (p_idx in ocr_pages_applied and page_chars < 80),
                 }
             )
@@ -1478,17 +1457,6 @@ def extract_pdf_pages(
                         "page_h": ph,
                         "raw_text": txt,
                         "raw_lines": [],
-                        "layout_items": [
-                            {
-                                "text": str(ch.get("text", "")),
-                                "bbox": [float(ch.get("x0", 0.0)), float(ch.get("top", 0.0)), float(ch.get("x1", 0.0)), float(ch.get("bottom", 0.0))],
-                                "size": float(ch.get("size", 0.0) or 0.0),
-                                "font": str(ch.get("fontname", "")),
-                            }
-                            for ch in (page.chars or [])
-                            if str(ch.get("text", "")).strip()
-                        ],
-                        "geometry_source": "pdfplumber_chars",
                         "is_native": len(re.sub(r"\s+", "", txt)) >= 40,
                     }
                 )
@@ -1566,323 +1534,6 @@ def extract_pdf_pages(
         "deduped_table_blocks": 0,
         "is_encrypted": False,
     }
-
-
-def pair_cross_page_tables(
-    tables: list[dict[str, Any]],
-    raw_page_records: list[dict[str, Any]],
-) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """Conservatively pair adjacent-page continuation candidates without merging any rows.
-
-    A pair requires adjacent pages, equal column counts, a prior table near the page bottom,
-    and a continuation near the next page top. Existing ``continues_prev`` flags are retained;
-    inferred pairs are explicitly candidates and never silently alter table cells.
-    """
-    dims = {
-        int(rec["page"]): (float(rec.get("page_w", 595.0)), float(rec.get("page_h", 842.0)))
-        for rec in raw_page_records
-    }
-    originally_flagged = [t for t in tables if t.get("continues_prev")]
-    ordered = sorted(tables, key=lambda t: (int(t.get("page", 0)), float((t.get("bbox") or [0, 0, 0, 0])[1])))
-    used_previous: set[str] = set()
-    pairs: list[dict[str, Any]] = []
-
-    def normalized_headers(table: dict[str, Any]) -> list[str]:
-        return [_norm_non_ws(str(h)) for h in (table.get("headers") or [])]
-
-    for current in ordered:
-        page = int(current.get("page", 0))
-        cb = current.get("bbox") or [0.0, 0.0, 0.0, 0.0]
-        current_headers = normalized_headers(current)
-        candidates: list[tuple[float, dict[str, Any]]] = []
-        for previous in ordered:
-            prev_page = int(previous.get("page", 0))
-            prev_id = str(previous.get("table_id", ""))
-            if prev_page != page - 1 or prev_id in used_previous:
-                continue
-            previous_headers = normalized_headers(previous)
-            if not current_headers or len(current_headers) != len(previous_headers):
-                continue
-            pb = previous.get("bbox") or [0.0, 0.0, 0.0, 0.0]
-            prev_h = dims.get(prev_page, (595.0, 842.0))[1]
-            curr_h = dims.get(page, (595.0, 842.0))[1]
-            geometry_match = float(pb[3]) > 0.75 * prev_h and float(cb[1]) < 0.22 * curr_h
-            if not geometry_match:
-                continue
-            candidates.append((float(pb[3]), previous))
-
-        if not candidates:
-            continue
-        _, previous = max(candidates, key=lambda item: item[0])
-        previous_headers = normalized_headers(previous)
-        union = set(current_headers) | set(previous_headers)
-        header_similarity = len(set(current_headers) & set(previous_headers)) / max(1, len(union))
-        pair_id = f"table_pair_{len(pairs) + 1}"
-        evidence = {
-            "adjacent_pages": True,
-            "column_count_match": True,
-            "previous_near_bottom": True,
-            "current_near_top": True,
-            "header_jaccard": round(header_similarity, 4),
-            "explicit_continues_prev": bool(current.get("continues_prev")),
-        }
-        pair = {
-            "pair_id": pair_id,
-            "previous_table_id": previous.get("table_id"),
-            "previous_page": int(previous.get("page", 0)),
-            "continuation_table_id": current.get("table_id"),
-            "continuation_page": page,
-            "status": "candidate_requires_review",
-            "auto_merged": False,
-            "evidence": evidence,
-        }
-        pairs.append(pair)
-        used_previous.add(str(previous.get("table_id", "")))
-        current["continues_prev"] = True
-        current["continuation_pair_id"] = pair_id
-        previous["continued_on_next_page"] = True
-        previous["continuation_pair_id"] = pair_id
-
-    paired_ids = {p["continuation_table_id"] for p in pairs}
-    unpaired = [
-        {"table_id": t.get("table_id"), "page": t.get("page"), "reason": "no_conservative_adjacent_page_match"}
-        for t in originally_flagged
-        if t.get("table_id") not in paired_ids
-    ]
-    return pairs, unpaired
-
-
-def analyze_layout_quality(
-    raw_page_records: list[dict[str, Any]],
-    page_coverage: list[dict[str, Any]],
-    tables: list[dict[str, Any]],
-    equations: list[dict[str, Any]],
-) -> dict[str, Any]:
-    """Compute non-multimodal layout metrics; every anomaly is an advisory, never a parse gate.
-
-    Only backend-observed text geometry is used. Synthetic fallback bboxes are not treated as
-    evidence of overflow. Normal CJK/Greek text, titles, and ordinary footnote sizes are not
-    missing-glyph or font-size anomalies.
-    """
-    coverage_by_page = {int(c["page"]): c for c in page_coverage}
-    pages: list[dict[str, Any]] = []
-    anomalies: list[dict[str, Any]] = []
-    anomaly_truncated = False
-
-    def add_anomaly(entry: dict[str, Any]) -> None:
-        nonlocal anomaly_truncated
-        if len(anomalies) < 200:
-            anomalies.append({"severity": "ADVISORY_WARN", **entry})
-        else:
-            anomaly_truncated = True
-
-    for rec in raw_page_records:
-        page = int(rec.get("page", 0))
-        width = float(rec.get("page_w", 595.0))
-        height = float(rec.get("page_h", 842.0))
-        items = [it for it in (rec.get("layout_items") or []) if str(it.get("text", "")).strip()]
-        source = str(rec.get("geometry_source") or "unavailable")
-        sizes = [float(it["size"]) for it in items if float(it.get("size", 0.0) or 0.0) > 0.0 and math.isfinite(float(it.get("size", 0.0) or 0.0))]
-        med_size = float(median(sizes)) if sizes else None
-        overflow_count = 0
-        abnormal_size_count = 0
-        malformed_count = 0
-
-        for item in items:
-            text = str(item.get("text", "")).strip()
-            raw_bbox = item.get("bbox") or []
-            try:
-                bbox = [float(x) for x in raw_bbox[:4]]
-                valid = len(bbox) == 4 and all(math.isfinite(x) for x in bbox) and bbox[2] >= bbox[0] and bbox[3] >= bbox[1]
-            except (TypeError, ValueError):
-                bbox, valid = [], False
-            if not valid:
-                malformed_count += 1
-                add_anomaly({"category": "malformed_text_bbox", "page": page, "bbox": raw_bbox, "detail": "Non-finite, inverted, or incomplete backend text bbox."})
-                continue
-            overflow = max(0.0, -bbox[0], -bbox[1], bbox[2] - width, bbox[3] - height)
-            if overflow > 2.0:
-                overflow_count += 1
-                add_anomaly({
-                    "category": "text_bbox_page_overflow",
-                    "page": page,
-                    "bbox": [round(x, 3) for x in bbox],
-                    "overflow_pt": round(overflow, 3),
-                    "text_sample": text[:120],
-                    "detail": "Observed text bbox exceeds the PDF page rectangle by more than the 2 pt tolerance.",
-                })
-            size = float(item.get("size", 0.0) or 0.0)
-            tiny = 0.0 < size < 4.0
-            huge = bool(med_size and len(sizes) >= 8 and size > max(36.0, 4.0 * med_size) and bbox[1] > 0.20 * height)
-            if tiny or huge:
-                abnormal_size_count += 1
-                add_anomaly({
-                    "category": "extreme_font_size_risk",
-                    "page": page,
-                    "bbox": [round(x, 3) for x in bbox],
-                    "font": str(item.get("font", "")),
-                    "font_size_pt": round(size, 3),
-                    "page_median_font_size_pt": round(med_size, 3) if med_size else None,
-                    "text_sample": text[:120],
-                    "detail": "Conservative extreme-size candidate (<4 pt, or very large outside the page header); review, do not auto-correct.",
-                })
-
-        page_text = "\n".join(str(it.get("text", "")) for it in items)
-        garble = pua_cid_stats(page_text)
-        replacement_count = page_text.count("\ufffd")
-        glyph_risk = bool(garble["garbled"] or replacement_count)
-        if glyph_risk:
-            sample_item = next(
-                (it for it in items if pua_cid_stats(str(it.get("text", "")))["garbled"] or "\ufffd" in str(it.get("text", ""))),
-                None,
-            ) or next((it for it in items if CID_RE.search(str(it.get("text", ""))) or "\ufffd" in str(it.get("text", ""))), None)
-            add_anomaly({
-                "category": "missing_glyph_or_broken_tounicode_risk",
-                "page": page,
-                "bbox": (sample_item or {}).get("bbox"),
-                "text_sample": str((sample_item or {}).get("text", page_text))[:120],
-                "signal_counts": {**garble, "replacement_char_count": replacement_count},
-                "detail": "Strong PUA/CID or U+FFFD signal; Unicode CJK/Greek characters alone are never flagged.",
-            })
-
-        cov = coverage_by_page.get(page)
-        page_entry = {
-            "page": page,
-            "page_width_pt": round(width, 3),
-            "page_height_pt": round(height, 3),
-            "coverage_status": "checked_pre_recovery" if cov else "not_applicable_sparse_or_no_native_text",
-            "coverage_ratio": cov.get("coverage_ratio") if cov else None,
-            "raw_non_ws_chars": cov.get("raw_non_ws_chars") if cov else len(re.sub(r"\s+", "", str(rec.get("raw_text", "")))),
-            "parsed_non_ws_chars": cov.get("parsed_non_ws_chars") if cov else None,
-            "missing_line_count": cov.get("missing_line_count") if cov else None,
-            "geometry_source": source,
-            "text_item_count": len(items),
-            "font_size_min_pt": round(min(sizes), 3) if sizes else None,
-            "font_size_median_pt": round(med_size, 3) if med_size else None,
-            "font_size_max_pt": round(max(sizes), 3) if sizes else None,
-            "text_bbox_overflow_count": overflow_count,
-            "malformed_text_bbox_count": malformed_count,
-            "extreme_font_size_count": abnormal_size_count,
-            "missing_glyph_risk": glyph_risk,
-            "glyph_signal_counts": {**garble, "replacement_char_count": replacement_count},
-        }
-        pages.append(page_entry)
-
-    equation_index = [
-        {
-            "eq_id": eq.get("eq_id"),
-            "page": eq.get("page"),
-            "number": eq.get("number"),
-            "bbox": eq.get("bbox"),
-            "latex_balanced": eq.get("latex_balanced"),
-        }
-        for eq in sorted(equations, key=lambda e: (int(e.get("page", 0)), str(e.get("eq_id", ""))))
-    ]
-    formula_page_index: dict[str, list[str]] = {}
-    for eq in equation_index:
-        formula_page_index.setdefault(str(eq["page"]), []).append(str(eq["eq_id"]))
-
-    pairs, unpaired = pair_cross_page_tables(tables, raw_page_records)
-    return {
-        "schema_version": "reading-pdf-parser/layout-quality/v5",
-        "severity_policy": "All layout anomalies are ADVISORY_WARN and do not change parse exit status.",
-        "pages": pages,
-        "continuation_pairs": pairs,
-        "unpaired_continuation_tables": unpaired,
-        "equation_index": equation_index,
-        "formula_page_index": formula_page_index,
-        "anomaly_count_reported": len(anomalies),
-        "anomaly_truncated": anomaly_truncated,
-        "anomalies": anomalies,
-        "limitations": [
-            "Coverage ratios are pre-recovery native-text reconciliation metrics; sparse/scanned pages are not scored as zero coverage.",
-            "Geometry requires exact backend spans/characters; pdftotext-only and plain-text fallback runs report geometry as unavailable.",
-            "Continuation pairs and layout anomalies are review candidates, not proof of semantic table continuity or visible corruption.",
-        ],
-    }
-
-
-def _md_cell(value: Any) -> str:
-    if value is None:
-        return "n/a"
-    return str(value).replace("|", "\\|").replace("\n", " ")
-
-
-def build_layout_quality_report(layout: dict[str, Any], source_file: str) -> str:
-    """Render the deterministic one-step V5 layout quality Markdown deliverable."""
-    lines = [
-        "# Layout Quality Report",
-        "",
-        f"- Source: `{source_file}`",
-        "- Policy: geometric and glyph findings are `ADVISORY_WARN`; parse remains rc=0 for heuristic findings.",
-        "- Coverage is measured before `recovered_fallback` insertion; inspect `document_structure.json` for recovered lines.",
-        "",
-        "## 1. Per-page coverage and geometry",
-        "",
-        "| Page | Coverage | Raw non-ws | Parsed non-ws | Missing lines | Page size (pt) | Geometry source | BBox overflow | Extreme sizes | Glyph risk |",
-        "|---:|---:|---:|---:|---:|---|---|---:|---:|---|",
-    ]
-    for page in layout["pages"]:
-        ratio = page["coverage_ratio"]
-        ratio_text = f"{100.0 * float(ratio):.2f}%" if ratio is not None else page["coverage_status"]
-        lines.append(
-            f"| {page['page']} | {ratio_text} | {_md_cell(page['raw_non_ws_chars'])} | {_md_cell(page['parsed_non_ws_chars'])} | "
-            f"{_md_cell(page['missing_line_count'])} | {page['page_width_pt']}×{page['page_height_pt']} | {page['geometry_source']} | "
-            f"{page['text_bbox_overflow_count']} | {page['extreme_font_size_count']} | {'yes' if page['missing_glyph_risk'] else 'no'} |"
-        )
-    if not layout["pages"]:
-        lines.append("| n/a | no extractable page records | n/a | n/a | n/a | n/a | unavailable | 0 | 0 | no |")
-
-    lines.extend([
-        "",
-        "## 2. Cross-page continuation-table pairs",
-        "",
-        "Pairs are conservative candidates only; no rows or cells are auto-merged.",
-        "",
-        "| Pair | Previous table/page | Continuation table/page | Header Jaccard | Explicit flag | Status |",
-        "|---|---|---|---:|---|---|",
-    ])
-    for pair in layout["continuation_pairs"]:
-        ev = pair["evidence"]
-        lines.append(
-            f"| {pair['pair_id']} | {pair['previous_table_id']} / p{pair['previous_page']} | "
-            f"{pair['continuation_table_id']} / p{pair['continuation_page']} | {ev['header_jaccard']:.4f} | "
-            f"{str(ev['explicit_continues_prev']).lower()} | {pair['status']} |"
-        )
-    if not layout["continuation_pairs"]:
-        lines.append("| none | n/a | n/a | n/a | n/a | no conservative pair detected; not proof of absence |")
-    for unpaired in layout["unpaired_continuation_tables"]:
-        lines.append(f"| unpaired | n/a | {unpaired['table_id']} / p{unpaired['page']} | n/a | true | {unpaired['reason']} |")
-
-    lines.extend([
-        "",
-        "## 3. Formula and page index",
-        "",
-        "| Equation | Page | Printed number | BBox | LaTeX balanced |",
-        "|---|---:|---|---|---|",
-    ])
-    for eq in layout["equation_index"]:
-        lines.append(f"| {eq['eq_id']} | {eq['page']} | {_md_cell(eq['number'])} | `{_md_cell(eq['bbox'])}` | {_md_cell(eq['latex_balanced'])} |")
-    if not layout["equation_index"]:
-        lines.append("| none | n/a | n/a | n/a | n/a |")
-
-    lines.extend([
-        "",
-        "## 4. Non-multimodal layout anomaly index",
-        "",
-        "| Severity | Page | Category | BBox | Detail |",
-        "|---|---:|---|---|---|",
-    ])
-    for item in layout["anomalies"]:
-        lines.append(
-            f"| {item['severity']} | {item.get('page')} | {item['category']} | `{_md_cell(item.get('bbox'))}` | {_md_cell(item.get('detail'))} |"
-        )
-    if not layout["anomalies"]:
-        lines.append("| n/a | n/a | none detected | n/a | No checked anomaly; unavailable backends and unscored pages remain limitations. |")
-    if layout["anomaly_truncated"]:
-        lines.extend(["", "Anomaly detail list was capped at 200 entries; per-page counts retain all detections."])
-    lines.extend(["", "## 5. Limits", ""] + [f"- {note}" for note in layout["limitations"]] + [""])
-    return "\n".join(lines)
 
 
 def render_markdown(blocks: list[dict[str, Any]], tables: list[dict[str, Any]]) -> str:
@@ -2129,74 +1780,19 @@ def run_self_test() -> int:
     assert p1_orders == [1, 2, 3, 4], f"Reading order must stay strictly monotonic after recovery: {p1_orders}"
     assert len(cov_res["uncertainty"]) == 1
 
-    # 10. V5 layout quality: conservative continuation pairing, formula index, geometry & glyph risks
-    layout_records = [
-        {
-            "page": 1,
-            "page_w": 600.0,
-            "page_h": 800.0,
-            "raw_text": "Title\n" + "\n".join(f"Normal body line {i} with α and 中文." for i in range(8)),
-            "layout_items": (
-                [{"text": "A Normal 18 pt Title", "bbox": [50, 45, 350, 66], "size": 18.0, "font": "TitleFont"}]
-                + [
-                    {"text": f"Normal body line {i} with α and 中文.", "bbox": [50, 100 + i * 20, 350, 112 + i * 20], "size": 10.0, "font": "BodyFont"}
-                    for i in range(8)
-                ]
-                + [{"text": "* Ordinary footnote", "bbox": [50, 730, 220, 739], "size": 7.0, "font": "FootnoteFont"}]
-            ),
-            "geometry_source": "pymupdf_spans",
-        }
-    ]
-    good_layout = analyze_layout_quality(
-        layout_records,
-        [{"page": 1, "coverage_ratio": 1.0, "raw_non_ws_chars": 300, "parsed_non_ws_chars": 300, "missing_line_count": 0}],
-        tables=[],
-        equations=[{"eq_id": "eq_1", "page": 1, "number": "(1)", "bbox": [50, 400, 250, 420], "latex_balanced": True}],
-    )
-    assert good_layout["anomalies"] == [], f"Normal titles/footnotes/CJK/Greek must not be flagged: {good_layout['anomalies']}"
-    assert good_layout["formula_page_index"] == {"1": ["eq_1"]}
-    bad_items = [
-        {"text": "overflow beyond right edge", "bbox": [560, 100, 612, 112], "size": 10.0, "font": "BodyFont"},
-        {"text": "tiny malformed extraction", "bbox": [50, 150, 180, 153], "size": 2.5, "font": "BodyFont"},
-        {"text": "\ue001\ue002 (cid:12)(cid:13) ", "bbox": [50, 200, 250, 214], "size": 10.0, "font": "BrokenFont"},
-    ]
-    bad_layout = analyze_layout_quality(
-        [{**layout_records[0], "layout_items": bad_items}],
-        [], tables=[], equations=[],
-    )
-    bad_categories = {a["category"] for a in bad_layout["anomalies"]}
-    assert {"text_bbox_page_overflow", "extreme_font_size_risk", "missing_glyph_or_broken_tounicode_risk"} <= bad_categories, bad_layout
-
-    continuation_tables = [
-        {"table_id": "t_p1_1", "page": 1, "bbox": [50, 600, 550, 790], "headers": ["A", "B"], "rows": [["1", "2"]], "continues_prev": False},
-        {"table_id": "t_p2_1", "page": 2, "bbox": [50, 40, 550, 180], "headers": ["A", "B"], "rows": [["3", "4"]], "continues_prev": False},
-    ]
-    pair_layout = analyze_layout_quality(
-        [
-            {"page": 1, "page_w": 600.0, "page_h": 800.0, "raw_text": "", "layout_items": []},
-            {"page": 2, "page_w": 600.0, "page_h": 800.0, "raw_text": "", "layout_items": []},
-        ],
-        [], tables=continuation_tables, equations=[],
-    )
-    assert len(pair_layout["continuation_pairs"]) == 1, pair_layout
-    assert continuation_tables[1]["continues_prev"] is True and continuation_tables[1]["continuation_pair_id"] == "table_pair_1"
-    report_md = build_layout_quality_report(good_layout, "synthetic.pdf")
-    assert "Per-page coverage" in report_md and "Cross-page continuation-table pairs" in report_md and "Formula and page index" in report_md
-    assert "100.00%" in report_md and "eq_1" in report_md
-
-    print("pdf_parser_toolkit.py V5 self-test PASSED (V4 parsing plus layout report, table pairs, formula/page index, conservative geometry & glyph risks)")
+    print("pdf_parser_toolkit.py V4 self-test PASSED (XY-Cut, sparse-2-col, safer marginalia, booktabs/whitespace tables, OCR overlay, coverage reconciliation & auto-recovery verified)")
     return 0
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="Scientific PDF parser toolkit (V5) for Reading-01 with automatic layout_quality_report.md.")
+    ap = argparse.ArgumentParser(description="Scientific PDF parser toolkit (V4) for Reading-01.")
     sub = ap.add_subparsers(dest="cmd")
 
     p_probe = sub.add_parser("probe", help="Inspect runtime backends and per-page PDF health")
     p_probe.add_argument("--input", required=True, help="Input PDF or text path")
     p_probe.add_argument("--out", help="Optional JSON output path for probe report")
 
-    p_parse = sub.add_parser("parse", help="Parse PDF/text into JSON IR + Markdown + layout_quality_report.md")
+    p_parse = sub.add_parser("parse", help="Parse PDF/text into structured JSON IR + Markdown with coverage reconciliation")
     p_parse.add_argument("--input", required=True, help="Input PDF or text path")
     p_parse.add_argument("--mode", choices=["auto", "native", "ocr"], default="auto", help="Extraction mode")
     p_parse.add_argument("--ocr-pages", default=None, help="Explicit 1-indexed pages for OCR overlay, e.g. '1,3-5'")
@@ -2206,7 +1802,6 @@ def main() -> int:
     p_parse.add_argument("--no-auto-recover", action="store_true", help="Disable appending recovered_fallback blocks on low-coverage pages")
     p_parse.add_argument("--out-json", required=True, help="Output path for document_structure.json")
     p_parse.add_argument("--out-md", required=True, help="Output path for parsed_document.md")
-    p_parse.add_argument("--layout-report", help="Optional layout report path (default: layout_quality_report.md beside --out-md)")
 
     p_render = sub.add_parser("render", help="Render PDF pages to PNG for visual inspection")
     p_render.add_argument("--input", required=True, help="Input PDF path")
@@ -2215,7 +1810,7 @@ def main() -> int:
     p_render.add_argument("--max-pages", type=int, default=10, help="Max pages when --pages omitted (default: 10)")
     p_render.add_argument("--out-dir", required=True, help="Output directory for page_NNN.png files")
 
-    ap.add_argument("--self-test", action="store_true", help="Run built-in V5 unit self-test")
+    ap.add_argument("--self-test", action="store_true", help="Run built-in V4 unit self-test")
     args = ap.parse_args()
 
     if args.self_test:
@@ -2270,16 +1865,9 @@ def main() -> int:
         kept = cov["blocks"]
         all_uncertainty = list(res["uncertainty"]) + list(cov["uncertainty"])
         sections, equations = build_sections_and_equations(kept)
-        layout = analyze_layout_quality(
-            res.get("raw_page_records") or [],
-            cov["page_coverage"],
-            res["tables"],
-            equations,
-        )
         total_chars = sum(len(b["text"]) for b in kept)
-        layout_report_path = Path(args.layout_report) if args.layout_report else Path(args.out_md).parent / "layout_quality_report.md"
         ir = {
-            "schema_version": "reading-pdf-parser/v5",
+            "schema_version": "reading-pdf-parser/v4",
             "source_file": inp.name,
             "backend_used": res["backend"],
             "page_count": len(res["pages_blocks"]),
@@ -2301,24 +1889,18 @@ def main() -> int:
             "equations": equations,
             "marginalia": marg,
             "garbled_provenance": res["garbled_provenance"],
-            "layout_quality": layout,
-            "layout_quality_report": str(layout_report_path),
             "uncertainty": all_uncertainty,
         }
         Path(args.out_json).parent.mkdir(parents=True, exist_ok=True)
         Path(args.out_json).write_text(json.dumps(ir, ensure_ascii=False, indent=2), encoding="utf-8")
         Path(args.out_md).parent.mkdir(parents=True, exist_ok=True)
         Path(args.out_md).write_text(render_markdown(kept, res["tables"]), encoding="utf-8")
-        layout_report_path.parent.mkdir(parents=True, exist_ok=True)
-        layout_report_path.write_text(build_layout_quality_report(layout, inp.name), encoding="utf-8")
         print(
             f"Parsed {len(kept)} blocks, {len(sections)} sections, {len(res['tables'])} tables, "
             f"{len(equations)} equations, {len(res['ocr_pages_applied'])} OCR page(s), "
-            f"{len(cov['low_coverage_pages'])} low-coverage page(s) ({cov['recovered_fallback_count']} recovered_fallback); "
-            f"layout report: {layout_report_path} ({layout['anomaly_count_reported']} advisory finding(s), "
-            f"{len(layout['continuation_pairs'])} continuation pair candidate(s))."
+            f"{len(cov['low_coverage_pages'])} low-coverage page(s) ({cov['recovered_fallback_count']} recovered_fallback)."
         )
-        return 1 if (res.get("is_encrypted") or res["backend"] in {"missing_input", "unavailable"}) else 0
+        return 0
 
     if args.cmd == "render":
         inp = Path(args.input)

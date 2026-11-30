@@ -1,24 +1,19 @@
 #!/usr/bin/env python3
-"""Zero-dependency LaTeX auto-master discovery, environment probe, journal-tolerant static auditor, file-stack .log root-cause parser with CJK font replacement hints, isolated SHA-256 convergent builder, and non-blocking PDF geometry/font audit (Writing-13 V5)."""
+"""Zero-dependency LaTeX auto-master discovery, environment probe, journal-tolerant static auditor, file-stack .log root-cause parser with CJK font replacement hints & isolated SHA-256 convergent builder (Writing-13 V4)."""
 
 from __future__ import annotations
 
 import argparse
 import hashlib
 import json
-import math
 import os
 import re
 import shutil
 import subprocess
 import tempfile
 import time
-import secrets
-import xml.etree.ElementTree as ET
-from contextlib import contextmanager
 from pathlib import Path
-from statistics import median
-from typing import Any, Iterator
+from typing import Any
 
 # --- Patterns ---
 MAGIC_PROG_RE = re.compile(r"^\s*%\s*!TEX\s+program\s*=\s*([A-Za-z0-9_\-]+)", re.IGNORECASE)
@@ -119,31 +114,6 @@ HARMLESS_NOISE_PATTERNS = [
 ]
 
 AUX_EXTS = (".aux", ".bbl", ".toc", ".lof", ".lot", ".out", ".bcf", ".idx", ".nav", ".snm")
-
-
-@contextmanager
-def temporary_workspace(prefix: str) -> Iterator[Path]:
-    """Random isolated directory honoring TMP/TEMP/TMPDIR, including Windows inherited ACLs.
-
-    Python 3.14's TemporaryDirectory/mkdtemp mode 0700 can produce non-inheriting ACLs in
-    restricted Windows sandboxes. Atomic random mkdir avoids that failure; POSIX keeps 0700.
-    """
-    base = Path(tempfile.gettempdir())
-    base.mkdir(parents=True, exist_ok=True)
-    for _ in range(20):
-        candidate = base / f"{prefix}{secrets.token_hex(8)}"
-        try:
-            candidate.mkdir()
-        except FileExistsError:
-            continue
-        if os.name != "nt":
-            candidate.chmod(0o700)
-        try:
-            yield candidate
-        finally:
-            shutil.rmtree(candidate, ignore_errors=True)
-        return
-    raise FileExistsError(f"Could not allocate unique temporary workspace under {base}")
 
 
 def read_text_robust(path: Path) -> str:
@@ -405,10 +375,10 @@ def _get_tool_version(tool_path: str, flag: str = "--version") -> str | None:
 
 
 def probe_env(tex_path: Path | None = None, project_root: Path | None = None) -> dict[str, Any]:
-    tool_names = ("latexmk", "xelatex", "pdflatex", "lualatex", "bibtex", "biber", "chktex", "pdftoppm", "pdftotext", "pdffonts", "gs", "fc-list", "pdfinfo")
+    tool_names = ("latexmk", "xelatex", "pdflatex", "lualatex", "bibtex", "biber", "chktex", "pdftoppm", "gs", "fc-list", "pdfinfo")
     tool_paths: dict[str, str | None] = {t: shutil.which(t) for t in tool_names}
     tool_versions: dict[str, str | None] = {}
-    for t in ("xelatex", "pdflatex", "lualatex", "latexmk", "bibtex", "biber", "chktex", "pdftoppm", "pdftotext", "pdffonts", "gs"):
+    for t in ("xelatex", "pdflatex", "lualatex", "latexmk", "bibtex", "biber", "chktex", "pdftoppm", "gs"):
         if tool_paths.get(t):
             tool_versions[t] = _get_tool_version(tool_paths[t])  # type: ignore[arg-type]
 
@@ -488,15 +458,8 @@ def probe_env(tex_path: Path | None = None, project_root: Path | None = None) ->
                 bib_backend = "bibtex"
                 bib_reason = "detected_bibliography_cmd"
 
-    try:
-        import fitz  # type: ignore  # noqa: F401
-        fitz_available = True
-    except Exception:
-        fitz_available = False
-
     return {
         "tools": {k: bool(v) for k, v in tool_paths.items()},
-        "python_pdf_backends": {"fitz": fitz_available},
         "tool_paths": tool_paths,
         "tool_versions": tool_versions,
         "cjk_fonts": cjk_fonts,
@@ -1378,308 +1341,6 @@ def count_pdf_pages(pdf_path: Path) -> int | None:
         return None
 
 
-def _pdf_glyph_signals(text: str) -> dict[str, Any]:
-    """Strong text-extraction signals only; never infer missing glyphs from CJK/Greek alone."""
-    pua = sum(
-        1 for ch in text
-        if (0xE000 <= ord(ch) <= 0xF8FF) or (0xF0000 <= ord(ch) <= 0xFFFFD) or (0x100000 <= ord(ch) <= 0x10FFFD)
-    )
-    cid = len(re.findall(r"\(cid:\d+\)", text))
-    replacement = text.count("\ufffd")
-    return {
-        "pua_count": pua,
-        "cid_count": cid,
-        "replacement_char_count": replacement,
-        "risk": bool(pua >= 2 or cid >= 2 or replacement),
-    }
-
-
-def analyze_pdf_geometry(pages: list[dict[str, Any]]) -> dict[str, Any]:
-    """Analyze observed PDF text bboxes/fonts with conservative, non-blocking warnings."""
-    warnings: list[dict[str, Any]] = []
-    page_reports: list[dict[str, Any]] = []
-    truncated = False
-
-    def warn(entry: dict[str, Any]) -> None:
-        nonlocal truncated
-        if len(warnings) < 200:
-            warnings.append({"severity": "ADVISORY_WARN", **entry})
-        else:
-            truncated = True
-
-    for page in pages:
-        pno = int(page.get("page", 0))
-        width = float(page.get("width", 0.0))
-        height = float(page.get("height", 0.0))
-        items = [it for it in (page.get("items") or []) if str(it.get("text", "")).strip()]
-        sizes = [
-            float(it.get("size", 0.0) or 0.0) for it in items
-            if float(it.get("size", 0.0) or 0.0) > 0.0 and math.isfinite(float(it.get("size", 0.0) or 0.0))
-        ]
-        med_size = float(median(sizes)) if sizes else None
-        overflow_count = 0
-        malformed_count = 0
-        extreme_size_count = 0
-        for item in items:
-            text = str(item.get("text", "")).strip()
-            raw_bbox = item.get("bbox") or []
-            try:
-                bbox = [float(x) for x in raw_bbox[:4]]
-                valid = len(bbox) == 4 and all(math.isfinite(x) for x in bbox) and bbox[2] >= bbox[0] and bbox[3] >= bbox[1]
-            except (TypeError, ValueError):
-                bbox, valid = [], False
-            if not valid:
-                malformed_count += 1
-                warn({"category": "malformed_text_bbox", "page": pno, "bbox": raw_bbox, "detail": "Invalid backend text bbox; manual PDF review required."})
-                continue
-            overflow = max(0.0, -bbox[0], -bbox[1], bbox[2] - width, bbox[3] - height)
-            if overflow > 2.0:
-                overflow_count += 1
-                warn({
-                    "category": "text_bbox_page_overflow", "page": pno,
-                    "bbox": [round(x, 3) for x in bbox], "overflow_pt": round(overflow, 3),
-                    "text_sample": text[:120],
-                    "detail": "Text bbox exceeds the page rectangle beyond the 2 pt tolerance; inspect clipping/bleed before editing source.",
-                })
-            size = float(item.get("size", 0.0) or 0.0)
-            tiny = 0.0 < size < 4.0
-            huge = bool(med_size and len(sizes) >= 8 and size > max(36.0, 4.0 * med_size) and bbox[1] > 0.20 * height)
-            if tiny or huge:
-                extreme_size_count += 1
-                warn({
-                    "category": "extreme_font_size_risk", "page": pno,
-                    "bbox": [round(x, 3) for x in bbox], "font": str(item.get("font", "")),
-                    "font_size_pt": round(size, 3),
-                    "page_median_font_size_pt": round(med_size, 3) if med_size else None,
-                    "text_sample": text[:120],
-                    "detail": "Extreme-size candidate only; titles and ordinary footnotes are intentionally not flagged.",
-                })
-
-        page_text = "\n".join(str(it.get("text", "")) for it in items)
-        glyph = _pdf_glyph_signals(page_text)
-        if glyph["risk"]:
-            sample = next(
-                (it for it in items if _pdf_glyph_signals(str(it.get("text", "")))["risk"]),
-                None,
-            )
-            warn({
-                "category": "missing_glyph_or_broken_tounicode_risk", "page": pno,
-                "bbox": (sample or {}).get("bbox"),
-                "text_sample": str((sample or {}).get("text", page_text))[:120],
-                "signal_counts": glyph,
-                "detail": "PUA/CID/U+FFFD signal requires rendered-page and log review; it is not an automatic build failure.",
-            })
-        page_reports.append({
-            "page": pno, "page_width_pt": round(width, 3), "page_height_pt": round(height, 3),
-            "geometry_source": page.get("source", "unknown"), "text_item_count": len(items),
-            "font_size_min_pt": round(min(sizes), 3) if sizes else None,
-            "font_size_median_pt": round(med_size, 3) if med_size else None,
-            "font_size_max_pt": round(max(sizes), 3) if sizes else None,
-            "text_bbox_overflow_count": overflow_count,
-            "malformed_text_bbox_count": malformed_count,
-            "extreme_font_size_count": extreme_size_count,
-            "missing_glyph_risk": bool(glyph["risk"]), "glyph_signal_counts": glyph,
-        })
-    return {
-        "pages": page_reports, "warnings": warnings, "warning_count_reported": len(warnings),
-        "warnings_truncated": truncated,
-        "summary": {
-            "page_count": len(page_reports),
-            "pages_with_text_bbox_overflow": sum(1 for p in page_reports if p["text_bbox_overflow_count"]),
-            "pages_with_missing_glyph_risk": sum(1 for p in page_reports if p["missing_glyph_risk"]),
-            "pages_with_extreme_font_size": sum(1 for p in page_reports if p["extreme_font_size_count"]),
-        },
-    }
-
-
-def parse_pdffonts_output(text: str) -> tuple[list[dict[str, Any]], list[str]]:
-    """Parse Poppler pdffonts without assuming fixed-width columns or font type spacing."""
-    fonts: list[dict[str, Any]] = []
-    unparsed: list[str] = []
-    row_re = re.compile(
-        r"^(\S+)\s+(.+?)\s+(\S+)\s+(yes|no)\s+(yes|no)\s+(yes|no)\s+(\d+)\s+(\d+)(?:\s+.*)?$",
-        re.IGNORECASE,
-    )
-    for raw in text.splitlines():
-        line = raw.strip()
-        if not line or set(line) <= {"-", " "} or line.lower().startswith("name "):
-            continue
-        match = row_re.match(line)
-        if not match:
-            unparsed.append(line[:200])
-            continue
-        fonts.append({
-            "name": match.group(1), "type": match.group(2).strip(), "encoding": match.group(3),
-            "embedded": match.group(4).lower() == "yes", "subset": match.group(5).lower() == "yes",
-            "to_unicode": match.group(6).lower() == "yes",
-            "object_id": f"{match.group(7)} {match.group(8)}",
-        })
-    return fonts, unparsed
-
-
-def _fitz_pdf_pages(pdf_path: Path) -> list[dict[str, Any]]:
-    import fitz  # type: ignore
-
-    doc = fitz.open(str(pdf_path))
-    try:
-        if doc.is_encrypted and not doc.authenticate(""):
-            raise ValueError("PDF is encrypted and requires a password")
-        pages: list[dict[str, Any]] = []
-        for pno, page in enumerate(doc, start=1):
-            items: list[dict[str, Any]] = []
-            data = page.get_text("dict") or {}
-            for block in data.get("blocks") or []:
-                if block.get("type", 0) != 0:
-                    continue
-                for line in block.get("lines") or []:
-                    for span in line.get("spans") or []:
-                        text = str(span.get("text", ""))
-                        bbox = span.get("bbox") or []
-                        if text.strip() and len(bbox) >= 4:
-                            items.append({
-                                "text": text, "bbox": [float(x) for x in bbox[:4]],
-                                "size": float(span.get("size", 0.0) or 0.0),
-                                "font": str(span.get("font", "")),
-                            })
-            pages.append({
-                "page": pno, "width": float(page.rect.width), "height": float(page.rect.height),
-                "items": items, "source": "pymupdf_spans",
-            })
-        return pages
-    finally:
-        doc.close()
-
-
-def _pdftotext_bbox_pages(pdf_path: Path, executable: str) -> list[dict[str, Any]]:
-    proc = subprocess.run(
-        [executable, "-bbox-layout", str(pdf_path), "-"],
-        capture_output=True, text=True, errors="replace", timeout=30,
-    )
-    if proc.returncode != 0 or not proc.stdout.strip():
-        raise RuntimeError((proc.stderr or "pdftotext -bbox-layout produced no output").strip()[:300])
-    root = ET.fromstring(proc.stdout)
-
-    def local_name(tag: str) -> str:
-        return tag.rsplit("}", 1)[-1]
-
-    pages: list[dict[str, Any]] = []
-    for node in root.iter():
-        if local_name(node.tag) != "page":
-            continue
-        items: list[dict[str, Any]] = []
-        for word in node.iter():
-            if local_name(word.tag) != "word":
-                continue
-            text = "".join(word.itertext())
-            try:
-                bbox = [float(word.attrib[k]) for k in ("xMin", "yMin", "xMax", "yMax")]
-            except (KeyError, ValueError):
-                continue
-            if text.strip():
-                items.append({"text": text, "bbox": bbox, "size": 0.0, "font": ""})
-        pages.append({
-            "page": len(pages) + 1,
-            "width": float(node.attrib.get("width", 0.0)), "height": float(node.attrib.get("height", 0.0)),
-            "items": items, "source": "pdftotext_bbox_words_no_font_metrics",
-        })
-    if not pages:
-        raise RuntimeError("No page elements found in pdftotext bbox output")
-    return pages
-
-
-def audit_pdf_layout(
-    pdf_path: Path,
-    pdffonts_path: str | None = None,
-    pdftotext_path: str | None = None,
-) -> dict[str, Any]:
-    """Audit real PDF geometry and font embedding, honestly degrading when tools are absent.
-
-    Missing/unreadable input is an objective error (CLI rc=1). Geometry, glyph-risk and
-    non-embedded-font findings are advisory warnings (default rc=0). Tool absence is partial,
-    not a fabricated pass and not a hard error.
-    """
-    errors: list[str] = []
-    limitations: list[str] = []
-    if not pdf_path.is_file():
-        return {
-            "passed": False, "status": "input_missing", "pdf": str(pdf_path),
-            "error_count": 1, "warning_count": 0, "errors": [f"PDF does not exist: {pdf_path}"],
-            "warnings": [], "limitations": [],
-        }
-
-    pages: list[dict[str, Any]] = []
-    backend_errors: list[str] = []
-    attempted = 0
-    try:
-        import fitz  # type: ignore  # noqa: F401
-        fitz_available = True
-    except Exception:
-        fitz_available = False
-    if fitz_available:
-        attempted += 1
-        try:
-            pages = _fitz_pdf_pages(pdf_path)
-        except Exception as exc:
-            backend_errors.append(f"pymupdf: {exc}")
-    if not pages:
-        pdftotext = pdftotext_path or shutil.which("pdftotext")
-        if pdftotext:
-            attempted += 1
-            try:
-                pages = _pdftotext_bbox_pages(pdf_path, pdftotext)
-            except Exception as exc:
-                backend_errors.append(f"pdftotext: {exc}")
-        elif not fitz_available:
-            limitations.append("Geometry/font-size audit unavailable: install optional PyMuPDF or Poppler pdftotext.")
-    if not pages and attempted and backend_errors:
-        errors.append("PDF could not be read by any available geometry backend: " + " | ".join(backend_errors))
-    elif not pages and not attempted:
-        limitations.append("No PDF geometry backend was available; no layout claim is made.")
-
-    geometry = analyze_pdf_geometry(pages) if pages else {
-        "pages": [], "warnings": [], "warning_count_reported": 0, "warnings_truncated": False,
-        "summary": {"page_count": 0, "pages_with_text_bbox_overflow": 0, "pages_with_missing_glyph_risk": 0, "pages_with_extreme_font_size": 0},
-    }
-    warnings: list[dict[str, Any]] = list(geometry["warnings"])
-
-    pdffonts = pdffonts_path or shutil.which("pdffonts")
-    font_audit: dict[str, Any]
-    if pdffonts:
-        try:
-            proc = subprocess.run([pdffonts, str(pdf_path)], capture_output=True, text=True, errors="replace", timeout=20)
-            if proc.returncode != 0:
-                raise RuntimeError((proc.stderr or "pdffonts failed").strip()[:300])
-            fonts, unparsed = parse_pdffonts_output(proc.stdout)
-            not_embedded = [f["name"] for f in fonts if not f["embedded"]]
-            for name in not_embedded:
-                warnings.append({
-                    "severity": "ADVISORY_WARN", "category": "font_not_embedded", "font": name,
-                    "detail": "Font is reported as not embedded by pdffonts; portability risk, not an objective compile error.",
-                })
-            for line in unparsed:
-                limitations.append(f"Unparsed pdffonts row requires review: {line}")
-            font_audit = {
-                "status": "checked", "tool": "pdffonts", "fonts": fonts,
-                "font_count": len(fonts), "not_embedded_fonts": not_embedded,
-                "unparsed_row_count": len(unparsed),
-            }
-        except Exception as exc:
-            font_audit = {"status": "unavailable", "tool": "pdffonts", "fonts": [], "not_embedded_fonts": [], "error": str(exc)}
-            limitations.append(f"Font embedding audit failed gracefully: {exc}")
-    else:
-        font_audit = {"status": "unavailable", "tool": None, "fonts": [], "not_embedded_fonts": []}
-        limitations.append("Font embedding audit unavailable: optional Poppler pdffonts was not found.")
-
-    status = "failed" if errors else ("partial" if limitations or not pages else "completed")
-    return {
-        "passed": not errors, "status": status, "pdf": str(pdf_path),
-        "severity_policy": "Only missing/unreadable input is rc=1; all layout/font findings are ADVISORY_WARN and default rc=0.",
-        "error_count": len(errors), "warning_count": len(warnings), "errors": errors,
-        "warnings": warnings, "limitations": limitations,
-        "geometry": geometry, "font_audit": font_audit,
-    }
-
-
 def _needs_bib_run(work_dir: Path, stem: str, bib_tool: str, log_diag: dict[str, Any]) -> bool:
     if bib_tool == "biber":
         bcf = work_dir / f"{stem}.bcf"
@@ -1741,7 +1402,7 @@ def build_project(
     converged = False
     blg_text: str | None = None
 
-    with temporary_workspace("latex_iso_") as td:
+    with tempfile.TemporaryDirectory(prefix="latex_iso_") as td:
         ws = prepare_isolated_workspace(resolved_tex, resolved_root, Path(td))
         iso_root = ws["isolated_root"]
         iso_tex = ws["isolated_tex"]
@@ -1859,8 +1520,6 @@ def build_project(
         out_log_path: str | None = None
         previews: list[str] = []
         preview_status = "not_requested"
-        pdf_layout_audit: dict[str, Any] = {"status": "not_run_no_pdf", "passed": True, "error_count": 0, "warning_count": 0}
-        pdf_layout_audit_path: str | None = None
 
         out_dir.mkdir(parents=True, exist_ok=True)
         if log_path.is_file():
@@ -1874,14 +1533,6 @@ def build_project(
             out_pdf_path = str(dst_pdf)
             pdf_sha256 = sha256_file(dst_pdf)
             page_count = count_pdf_pages(dst_pdf)
-            pdf_layout_audit = audit_pdf_layout(
-                dst_pdf,
-                pdffonts_path=env_probe["tool_paths"].get("pdffonts"),
-                pdftotext_path=env_probe["tool_paths"].get("pdftotext"),
-            )
-            layout_out = out_dir / "pdf_layout_audit.json"
-            layout_out.write_text(json.dumps(pdf_layout_audit, ensure_ascii=False, indent=2), encoding="utf-8")
-            pdf_layout_audit_path = str(layout_out)
 
             if preview_dir is not None:
                 preview_dir.mkdir(parents=True, exist_ok=True)
@@ -1926,9 +1577,6 @@ def build_project(
         "log_path": out_log_path,
         "pdf_sha256": pdf_sha256,
         "pdf_page_count": page_count,
-        "pdf_layout_audit": pdf_layout_audit,
-        "pdf_layout_audit_path": pdf_layout_audit_path,
-        "layout_warning_count": int(pdf_layout_audit.get("warning_count", 0)),
         "max_overfull_pt": w.get("max_overfull_pt", 0.0),
         "overfull_locations": w.get("overfull_locations", []),
         "suggested_cjk_font_replacement": diag.get("suggested_cjk_font_replacement"),
@@ -1940,8 +1588,9 @@ def build_project(
 
 
 def run_self_test() -> int:
-    """Adversarial V5 self-test for V4 discovery/static/log/convergence plus conservative PDF geometry and font embedding audits."""
-    with temporary_workspace("latex_selftest_") as root:
+    """Adversarial self-test covering auto-master .tex discovery, CJK font replacement hints, journal template tolerance, recursive \\input, package order, xeCJK+inputenc, tabular overflow, math imbalance, log root-vs-cascade & aux SHA-256 convergence."""
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
         (root / "chapters").mkdir()
         (root / "sections").mkdir()
         (root / "figs").mkdir()
@@ -2018,8 +1667,8 @@ def run_self_test() -> int:
         assert any(it["file"] == "sections/sec1.tex" and it["category"] == "tabular_column_overflow" for it in sa["issues"]), sa["issues"]
 
         # 4. Subdirectory isolation test
-        with temporary_workspace("latex_iso_selftest_") as iso_td:
-            ws = prepare_isolated_workspace(main_tex, root, iso_td)
+        with tempfile.TemporaryDirectory() as iso_td:
+            ws = prepare_isolated_workspace(main_tex, root, Path(iso_td))
             assert ws["isolated_tex"].is_file()
             assert ws["isolated_tex"].relative_to(ws["isolated_root"]).as_posix() == "chapters/main.tex"
             assert (ws["isolated_root"] / "refs.bib").is_file()
@@ -2131,51 +1780,12 @@ def run_self_test() -> int:
         pr_ctex = probe_env(project_root=croot)
         assert pr_ctex["recommended_engine"] == "xelatex", pr_ctex
 
-        # 9. V5 PDF geometry/font audit: normal typography is quiet; objective input errors stay separate
-        good_pdf_pages = [{
-            "page": 1, "width": 600.0, "height": 800.0, "source": "synthetic_spans",
-            "items": (
-                [{"text": "Normal 18 pt Title", "bbox": [50, 45, 350, 66], "size": 18.0, "font": "TitleFont"}]
-                + [
-                    {"text": f"Body {i}: α, β and 中文 are valid Unicode.", "bbox": [50, 100 + i * 20, 400, 112 + i * 20], "size": 10.0, "font": "BodyFont"}
-                    for i in range(8)
-                ]
-                + [{"text": "Ordinary footnote", "bbox": [50, 730, 220, 739], "size": 7.0, "font": "FootnoteFont"}]
-            ),
-        }]
-        good_geometry = analyze_pdf_geometry(good_pdf_pages)
-        assert good_geometry["warnings"] == [], f"Normal title/footnote/CJK/Greek false positives: {good_geometry['warnings']}"
-        bad_pdf_pages = [{
-            "page": 1, "width": 600.0, "height": 800.0, "source": "synthetic_spans",
-            "items": [
-                {"text": "right-edge overflow", "bbox": [560, 100, 612, 112], "size": 10.0, "font": "BodyFont"},
-                {"text": "tiny text", "bbox": [50, 150, 120, 153], "size": 2.5, "font": "BodyFont"},
-                {"text": "\ue001\ue002 (cid:12)(cid:13)", "bbox": [50, 200, 250, 214], "size": 10.0, "font": "BrokenFont"},
-            ],
-        }]
-        bad_geometry = analyze_pdf_geometry(bad_pdf_pages)
-        bad_categories = {w["category"] for w in bad_geometry["warnings"]}
-        assert {"text_bbox_page_overflow", "extreme_font_size_risk", "missing_glyph_or_broken_tounicode_risk"} <= bad_categories, bad_geometry
-        assert all(w["severity"] == "ADVISORY_WARN" for w in bad_geometry["warnings"])
-        sample_pdffonts = (
-            "name                                 type              encoding         emb sub uni object ID\n"
-            "------------------------------------ ----------------- ---------------- --- --- --- ---------\n"
-            "ABCDEF+CMR10                         Type 1C           Builtin          yes yes yes      4  0\n"
-            "BCDEFG+NotoSans                      CID TrueType       Identity-H       no  yes yes      8  0\n"
-        )
-        parsed_fonts, unparsed_font_rows = parse_pdffonts_output(sample_pdffonts)
-        assert not unparsed_font_rows and len(parsed_fonts) == 2, (parsed_fonts, unparsed_font_rows)
-        assert parsed_fonts[0]["embedded"] is True and parsed_fonts[1]["embedded"] is False
-        assert parsed_fonts[1]["type"] == "CID TrueType"
-        missing_pdf = audit_pdf_layout(root / "definitely_missing.pdf")
-        assert missing_pdf["error_count"] == 1 and missing_pdf["status"] == "input_missing"
-
-    print("latex_build_and_audit.py V5 self-test PASSED (V4 checks plus PDF bbox/font-size/glyph and pdffonts embedding audits)")
+    print("latex_build_and_audit.py V4 self-test PASSED")
     return 0
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="LaTeX auto-master discovery, static/log diagnostics, convergent builds, and non-blocking PDF bbox/font audit (Writing-13 V5).")
+    ap = argparse.ArgumentParser(description="LaTeX auto-master discovery, probe, journal-tolerant static auditor, log root-cause parser with CJK font hints & isolated SHA-256 convergent builder (Writing-13 V4).")
     sub = ap.add_subparsers(dest="cmd")
 
     p_pr = sub.add_parser("probe", help="Detect installed TeX/CJK tools, auto-discover master .tex, & recommend engine/bib backend")
@@ -2193,7 +1803,7 @@ def main() -> int:
     p_pl.add_argument("--blg", help="Optional path to .blg BibTeX/Biber log")
     p_pl.add_argument("--out", help="Write JSON output to file")
 
-    p_bd = sub.add_parser("build", help="Isolated multi-pass build with SHA-256 convergence, automatic PDF geometry/font audit & PNG previews")
+    p_bd = sub.add_parser("build", help="Isolated subdirectory-safe multi-pass build with auto-master discovery, SHA-256 convergence, font hints & PNG previews")
     p_bd.add_argument("--tex", help="Optional main .tex path (auto-discovered from --project-root if omitted)")
     p_bd.add_argument("--out-dir", required=True, help="Output directory for compiled PDF and .log")
     p_bd.add_argument("--project-root", help="Project root directory (enables auto-master .tex discovery & subdir path preservation)")
@@ -2204,10 +1814,6 @@ def main() -> int:
     p_bd.add_argument("--timeout", type=int, default=180, help="Total build wall-clock timeout in seconds (default: 180)")
     p_bd.add_argument("--pass-timeout", type=int, default=90, help="Per-pass timeout in seconds (default: 90)")
     p_bd.add_argument("--report", help="Write JSON build report to file")
-
-    p_pdf = sub.add_parser("pdf-audit", help="Non-multimodal PDF bbox/font-size/glyph-risk and pdffonts embedding audit (warnings default rc=0)")
-    p_pdf.add_argument("--pdf", required=True, help="Compiled PDF to audit")
-    p_pdf.add_argument("--out", help="Write JSON audit report to file")
 
     ap.add_argument("--self-test", action="store_true", help="Run built-in adversarial self-test")
     args = ap.parse_args()
@@ -2248,15 +1854,6 @@ def main() -> int:
             Path(args.out).write_text(txt, encoding="utf-8")
         print(txt)
         return 0 if res["passed"] else 1
-
-    if args.cmd == "pdf-audit":
-        res = audit_pdf_layout(Path(args.pdf))
-        txt = json.dumps(res, ensure_ascii=False, indent=2)
-        if args.out:
-            Path(args.out).parent.mkdir(parents=True, exist_ok=True)
-            Path(args.out).write_text(txt, encoding="utf-8")
-        print(txt)
-        return 0 if res["error_count"] == 0 else 1
 
     if args.cmd == "build":
         res = build_project(

@@ -1,16 +1,10 @@
-# Literature Knowledge Graph Schema, Alignment Matrix & Provenance Rules (V5)
+# Literature Knowledge Graph Schema, Alignment Matrix & Provenance Rules (V4)
 
-This reference defines the ontology, flexible direct-on-output schema unwrapping, cross-paper alignment rules, smart normalized mention grounding, JATS provenance contract, and incremental update semantics for `reading-literature-kg` v5.0 (`product-arena-10-760d1a0b`).
-
----
-
-## 0. V5 Ingest-Time Shared Candidate Contract
-
-`ingest` writes `shared_entity_candidates[]` into `corpus_index.json` and a default `shared_entity_candidates.md` beside `--out` (or `--candidates-out`). Each row contains normalized/surface forms, mention/paragraph/source frequencies and one verbatim short anchor per independent `source_id`. `alignment_suggestions[]` always uses `decision: "candidate"` and `auto_merge: false`. These hints reduce reading friction but never create nodes, merge entities, or turn `duplicate_format_groups` into cross-paper evidence.
+This reference defines the ontology, flexible direct-on-output schema unwrapping, cross-paper alignment rules, smart normalized mention grounding, JATS provenance contract, and incremental update semantics for `reading-literature-kg` v4.0 (`product-arena-10-760d1a0b`).
 
 ---
 
-## 1. Direct-on-Output Schema Compatibility (`kg_engine.py` V5)
+## 1. Direct-on-Output Schema Compatibility (`kg_engine.py` V4)
 
 To eliminate redundant intermediate-file rewrites, `kg_engine.py` (`align`, `query`, `audit`) accepts EITHER a standalone `knowledge_graph.json` OR `/app/output/result.json` directly:
 - **Wrapper Unwrapping**: Auto-detects root-level graphs OR nested objects under `knowledge_graph`, `graph`, `kg`, `literature_kg`, `result`, `data`.
@@ -38,7 +32,7 @@ Every node MUST represent a concrete scientific object explicitly grounded in th
 | `Condition` | Experimental parameters, temperature, pH, electrolyte, dataset split, cohort inclusion criteria, sample size | Almost always paper-scoped; explicitly attached to `Finding` or `Method` via `under_condition`. |
 | `Dataset` | Named corpus, benchmark split, clinical cohort, or observational dataset | Same base dataset name with different versions/splits/filtering MUST be flagged and kept distinct. |
 
-### Smart Normalized Entity-Mention Grounding Thresholds (V5)
+### Smart Normalized Entity-Mention Grounding Thresholds (V4)
 When verifying that each node appears in its cited paragraph(s), `kg_engine.py audit` normalizes Greek letters (`α↔alpha`, `β↔beta`, `μ↔mu`), subscripts/superscripts (`CO₂↔CO2`, `mg⁻¹↔mg^-1`), hyphens/punctuation, English singular/plural forms, and paper-scope suffixes (`(Paper 1)`, `[primary]`):
 - **PASS**: Full normalized name or any alias is substring-present (word-boundary for `<= 3` char acronyms) **OR** `>= 75%` of core content tokens (`len >= 2`) appear in the cited paragraph.
 - **`REVIEW_WARN: partial_mention_match`**: `50% <= overlap < 75%` — logged as a non-blocking warning so valid normalized concept labels are not falsely rejected.
@@ -105,6 +99,6 @@ Every cross-paper alignment candidate MUST be recorded in `alignment_decisions[]
 ## 5. Dual-Paper Provenance, JATS Anchoring & Incremental Update
 
 1. **Metadata Isolation**: Inspect `corpus-manifest.json` first. Root-level `doi`, `title`, `authors` in `case.json` or `material.json` belong **ONLY to the primary paper** — never copy onto secondary papers.
-2. **JATS Paragraph ID Anchoring (Zero Fabricated PDF Pages)**: For JATS-only packages, every evidence anchor MUST use `"locator_type": "jats_paragraph_id"`, a non-empty real `source_id`/`paragraph_id`, and a short contiguous normalized verbatim `quote`. Existing JATS IDs `p1`/`p2` are legal paragraph IDs, not pages; an absent `page_1` or any `pdf_page`/`page` field is a hard error. Quotes longer than 320 characters receive a non-blocking short-quote review.
+2. **JATS Paragraph ID Anchoring (Zero Fabricated PDF Pages)**: For JATS-only packages, every evidence anchor MUST use `"locator_type": "jats_paragraph_id"` and the real `paragraph_id`. Never emit `pdf_page`, `page: 1`, or `page_1`.
 3. **Linearized Formulas & Missing Modalities**: Cross-check `secondary-publisher.xml` for ambiguous formulas/units; never infer numbers from unavailable figures or supplementary files — disclose in `uncertainty`.
 4. **Incremental Updates (`change_records[]`)**: Keep existing canonical IDs immutable, append provenance without truncation, and log updates in `change_records[]`.

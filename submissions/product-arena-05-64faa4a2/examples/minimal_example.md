@@ -1,4 +1,4 @@
-# Minimal Invocation Example — Writing-09 (`writing-methods-experiments` V5)
+# Minimal Invocation Example — Writing-09 (`writing-methods-experiments` V4)
 
 > **示例 — 非正式评测答案（Synthetic Example Only）**：以下为最小合成样例，仅演示 `planned` vs `observed` 抽取、精确 `Fraction` SI 单位等价判定、Markdown 表文双向核查、六支柱/无出处数值审计与契约校验流程，不代表任何正式评测案例或答案。
 
@@ -32,8 +32,6 @@ python3 /skills/weekly-skill/scripts/verify_contract.py \
 |---|---|---|---|---|---|---|
 | `timeout` | `6 s` | `6000 ms` | `6 s` | Evaluation | `config.yaml:1, logs/run_01.log:1` | `EQUIVALENT_UNITS` |
 | `weight_decay` | `0.001` | `1e-3` | `1/1000` | Training | `config.yaml:2, logs/run_01.log:1` | `EQUIVALENT_UNITS` |
-| `dropout` | `0.125` | `12.5%` | `1/8` | Training | `config.yaml:6, logs/run_01.log:1` | `EQUIVALENT_UNITS` |
-| `memory` | `1 GiB` | `1024 MiB` | `1073741824 B` | Runtime | `config.yaml:7, logs/run_01.log:1` | `EQUIVALENT_UNITS` |
 | `learning_rate` | `1e-4` | `3e-4` | `3/10000` | Training | `config.yaml:3, logs/run_01.log:1` | `CONFLICT (planned_vs_observed_drift)` |
 | `batch_size` | `64` | `64` | `64` | Training | `config.yaml:5, logs/run_01.log:1` | `OK` |
 | `random_seed` | `[MISSING: author_confirm]` | `[MISSING: author_confirm]` | `-` | All runs | `author_confirm` | `MISSING` |

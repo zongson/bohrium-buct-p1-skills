@@ -1,4 +1,4 @@
-# Citation Style Specs, Auto-Routing, Claim Ledger & Deduplication Matrix (`writing-citation-manager` v5.0)
+# Citation Style Specs, Auto-Routing, Claim Ledger & Deduplication Matrix (`writing-citation-manager` v4.0)
 
 ## 1. Auto-Routing Decision Table (`inspect --input-dir /input`)
 
@@ -21,10 +21,7 @@ Before scanning any Markdown text for `[n]`, `[1,2]`, `[1-3]`, `\cite{...}`, or 
 4. Inline code: `` `...` `` (matching delimiter length)
 5. Inline math: `$...$` and `\(...\)`
 6. Markdown reference-style link definitions: `[1]: https://...`
-7. Markdown full/collapsed reference-style links: `[protocol][1]`, `[1][protocol]`, `[label][]`
-8. Markdown inline links & images: `[1](https://...)`, `![caption](path)`
-
-For `.tex` input, `renumber-and-audit` additionally masks unescaped `%` comments, `verbatim`/`Verbatim`/`lstlisting`/`minted` environments and `\verb`/`\verb*`; these constructs are opt-in by file type so a percentage in Markdown prose is not discarded. `inspect` includes per-manuscript and aggregate `masked_regions_summary` / `preflight.protected_region_counts`.
+7. Markdown inline links & images: `[1](https://...)`, `![caption](path)`
 
 ## 3. GB/T 7714—2015 Specification (`--style gbt7714`)
 
@@ -72,18 +69,17 @@ Expected JSON schema (either top-level list or dict under `claims` / `claim_supp
 ```
 
 - **Allowed `verdict` enum**: `supported` | `partially_supported` | `mismatched` | `citation_needed`.
-- **Integrity Errors (`passed: false`, exit 1)**: missing `claim_id`/`claim_text`, invalid `verdict`, nonexistent `cited_keys` (resolved across canonical keys, `alias_map`, and reordered `[n]` numbers), cited keys with no `--refs` or numeric bibliography pool, `supported`/`partially_supported` with empty `cited_keys`, or empty `evidence_basis` on `supported`/`partially_supported`/`mismatched`.
-- **Surfaced Audit Flags (`warnings`, default exit 0)**: lists every `mismatched` and `citation_needed` claim clearly for manuscript revision and `uncertainty` reporting. With `--manuscript`, `anchor_status` checks exact/normalized claim location and `citation_attachment` checks whether listed citations occur in the exact claim sentence; suspected location/attachment issues are heuristic warnings, not proof of semantic failure.
+- **Integrity Errors (`passed: false`, exit 1)**: missing `claim_id`/`claim_text`, invalid `verdict`, nonexistent `cited_keys` (resolved across canonical keys, `alias_map`, and reordered `[n]` numbers), `supported`/`partially_supported` with empty `cited_keys`, or empty `evidence_basis` on `supported`/`partially_supported`/`mismatched`.
+- **Surfaced Audit Flags (`warnings`, does NOT penalize honest reporting)**: lists every `mismatched` and `citation_needed` claim clearly for manuscript revision and `uncertainty` reporting.
 
 ## 7. Explainable Deduplication & Offline Static Audit (`dedup`)
 
 | Signal | Threshold / Rule | Decision | Record Retained |
 |---|---|---|---|
 | Distinct Part / Report Number | `Part I` vs `Part II`, `（一）` vs `（二）`, or conflicting `number` | `do_not_merge` (`non_merge_near_matches[]`) | Both records kept intact |
-| Conflicting DOI despite high similarity | Two normalized DOI values differ and weighted score would auto-merge | `do_not_merge` (`conflicting_doi`) | Prevents same-title/same-Part records with distinct identities being collapsed |
 | Normalized DOI identical | Exact match (stripping `https://doi.org/`) | `merge` (score=1.0) | Prefer peer-reviewed journal/conference over preprint; union missing fields |
 | Normalized arXiv ID identical | Exact match (`YYMM.NNNNN` / `10.48550/arxiv.*`) | `merge` (score=0.98) | Prefer peer-reviewed version if present; retain `arxiv_id` |
 | Weighted `0.55*title + 0.30*author + 0.10*year + 0.05*venue` | Score `>= 0.85` (boost to `0.90` if `title>=0.95 & author>=0.70`) | `merge` | Record exact breakdown & `alias_map` |
 | Moderate similarity | Score `0.45..0.84` | `do_not_merge` | Logged in `non_merge_near_matches[]` |
 
-**Static Authenticity Codes**: `DUPLICATE_KEY` (`ERROR`), `BAD_DOI_FORMAT` (`ERROR`), `BAD_YEAR` (`ERROR`), `MISSING_REQUIRED_FIELDS` (`ERROR`/`WARN`), `SUSPICIOUS_METADATA` (`WARN`), `CJK_NO_WESTERN_DOI` (`INFO`, protects domestic CNKI records). The `dedup` CLI writes its JSON before returning rc=1 for `ERROR` findings. In Markdown audit/reorder, dangling citations, invalid spans, duplicate numbers, gaps and first-appearance disorder are hard errors; uncited entries and similarity-based duplicate candidates are warnings with default rc=0.
+**Static Authenticity Codes**: `DUPLICATE_KEY` (`ERROR`), `BAD_DOI_FORMAT` (`ERROR`), `BAD_YEAR` (`ERROR`), `MISSING_REQUIRED_FIELDS` (`ERROR`/`WARN`), `SUSPICIOUS_METADATA` (`WARN`), `CJK_NO_WESTERN_DOI` (`INFO`, protects domestic CNKI records).
