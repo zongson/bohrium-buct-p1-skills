@@ -4,7 +4,7 @@
 
 **Complete Open-Source Harbor Skill Suite for All 10 Challenges in Bohrium × BUCT Product Arena (Phase 1)**
 
-[中文](README.md) · [English](README_EN.md) · [Red-Blue Playbook (ZH)](AGENT_RED_BLUE_BOOTSTRAP_PLAYBOOK.md) · [Competition Portal](https://play.bohrium.com/station/buct/p1)
+[中文](README.md) · [English](README_EN.md) · [Red-Blue Playbook Repo (ZH)](https://github.com/zongson/buct-p1-red-blue-agent-playbook) · [Competition Portal](https://play.bohrium.com/station/buct/p1)
 
 ![Skills](https://img.shields.io/badge/Harbor_Skills-10_Challenges-0969da)
 ![Python](https://img.shields.io/badge/Python-3.9%2B_Zero--Dependency-2da44e)
@@ -30,11 +30,10 @@ Each Skill synthesizes battle-tested engineering mechanisms from leading high-st
 
 ---
 
-## Autonomous Red-Blue Agent Playbook (Chinese)
+## Standalone Red-Blue Agent Playbook (Chinese)
 
-- Document: **[AGENT_RED_BLUE_BOOTSTRAP_PLAYBOOK.md](AGENT_RED_BLUE_BOOTSTRAP_PLAYBOOK.md)**
-- **Purpose**: A standalone handoff playbook that enables any new Coding Agent (with a fresh account & `PLAYGROUND_TOKEN`) to autonomously run the entire 10-challenge season without external repo lookups—using local **Blue Team (low-friction direct-on-input)** vs **Red Team (deep algorithmic & strict audit)** adversarial development, 3-case local stress testing, cross-attack review, blind 100-point rubric scoring against a whiteboard baseline, champion promotion, trace redaction, and CLI submission.
-- **How to use**: Provide `AGENT_RED_BLUE_BOOTSTRAP_PLAYBOOK.md` together with the Section 0 kickoff prompt (filled with your new `PLAYGROUND_TOKEN` and isolated workspace directory) to your new Agent.
+- Standalone repository: **[zongson/buct-p1-red-blue-agent-playbook](https://github.com/zongson/buct-p1-red-blue-agent-playbook)**
+- Provides a dedicated, end-to-end Red-Blue adversarial agent playbook for bootstrapping a fresh Coding Agent on a new account with local Blue-vs-Red self-evaluation, blind scoring, and automated CLI submission.
 
 ---
 
