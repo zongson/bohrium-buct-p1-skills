@@ -1,25 +1,25 @@
-# Three-Table Backbone, Direct-on-Output Aliases & 2-Tier Audit Spec (`writing-intro-related-work` v4.0)
+# Three-Table Backbone, Direct-on-Output Aliases & 2-Tier Audit Spec (`writing-intro-related-work` v5.0)
 
 ## 1. The Three-Table Evidence Backbone (High-Gain Structure)
 
-Every Introduction & Related Work deliverable should anchor its narrative in three crisp, mutually traceable tables:
+Every Introduction & Related Work deliverable should anchor its narrative in three crisp, mutually traceable tables. V5 `build-matrix` writes these column-structured tables directly to `corpus_matrix.md` (or `--out-md`); its `TODO` cells are work prompts, not prepared answers, and must be resolved from the supplied sources before final auditing.
 
 ### Table 1: Multi-Dimensional Related Work Comparison Matrix
-| Theme/Axis | Representative Works | Core Assumption | Strength | Concrete Limitation |
-|---|---|---|---|---|
-| e.g., Classical Force Fields | `[@chen2022]` | Fixed atomic point charges | O(N) scaling across >1,000 atoms | Omits interfacial electronic polarization under applied potential |
-| e.g., Direct Ab Initio DFT | `[@wang2023]` | Explicit Kohn-Sham electron density | Sub-meV electronic polarization accuracy | Prohibitive O(N^3) scaling restricts cells to <200 atoms |
-| e.g., Equivariant MLIPs | `[@zhao2024]` | Short-range local environments | Near-DFT accuracy at linear cost | Benchmarks omit explicit constant-potential control |
+| Theme / Method Route | Representative Works | Problem / Core Assumption | Data / Evaluation | Strength / Trade-off | Concrete Limitation | Evidence Source |
+|---|---|---|---|---|---|---|
+| e.g., Classical Force Fields | `[@chen2022]` | Fixed atomic point charges | >1,000-atom interface benchmark | O(N) scaling; omits electronic response | Omits interfacial electronic polarization under applied potential | `refs.bib` |
+| e.g., Direct Ab Initio DFT | `[@wang2023]` | Explicit Kohn-Sham electron density | Small reference cells | High electronic fidelity; prohibitive scaling | O(N^3) scaling restricts cells to <200 atoms | `refs.bib` |
+| e.g., Equivariant MLIPs | `[@zhao2024]` | Short-range local environments | Fixed-potential benchmark | Near-DFT accuracy at linear cost | Benchmarks omit explicit constant-potential control | `notes.md` |
 
 ### Table 2: Evidence-Derived Research Gap Table
-| Gap ID | Derived From Cited Limitations | Applicability Boundary | Why Unresolved |
-|---|---|---|---|
-| GAP1 | `[@chen2022; @wang2023; @zhao2024]` | Aqueous metal-electrolyte interfaces at 300 K under 0–1.5 V SHE | Classical models miss polarization, DFT cannot scale to >500-atom double layers, and existing MLIPs lack constant-potential coupling |
+| Gap ID | Cited Limitation Evidence | Evidence Citations | Derived Gap (Author Synthesis) | Applicability Boundary | Why Unresolved / Verification |
+|---|---|---|---|---|---|
+| GAP1 | Classical models omit polarization; direct DFT has prohibitive scaling; MLIP benchmarks omit constant-potential control | `[@chen2022; @wang2023; @zhao2024]` | Within this cited corpus, joint polarization fidelity and large-scale constant-potential evaluation remain unaddressed | Aqueous metal-electrolyte interfaces at 300 K under 0–1.5 V SHE | Verify that no cited work already evaluates the combined setting; do not generalize to all prior work |
 
 ### Table 3: 1-to-1 Contribution-to-Manuscript Anchor Matrix
-| Contribution | Concrete Claim | Manuscript Section/Method/Table/Fig | Scope Boundary |
-|---|---|---|---|
-| C1 | Formulate a charge-equilibrated equivariant potential for >500-atom electrified slabs | Section 3.1, Eq. (4), Table 1, Fig. 2 | Validated on non-reactive Pt(111)/water double-layer capacitance; reactive electron transfer is out of scope |
+| Contribution ID | Actual Method / Result Claim (Author Work Only) | Manuscript Section / Method Anchor | Figure / Table / Experiment Anchor | Scope Boundary | Verification |
+|---|---|---|---|---|---|
+| C1 | Formulate a charge-equilibrated equivariant potential for electrified slabs | Section 3.1, Eq. (4) | Table 1, Fig. 2, Exp. 2 | Validated on non-reactive Pt(111)/water double-layer capacitance; reactive electron transfer is out of scope | Confirm each claim against the cited author anchor; no external result transfer |
 
 ---
 

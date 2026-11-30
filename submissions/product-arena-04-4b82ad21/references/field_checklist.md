@@ -5,7 +5,7 @@
   2. 末轮交付前因风格类提示（如某段含近似套话或未写特定 `boundary` 键名）触发过严 Fail-Closed，意外删除本已验核的 `/app/output/intro_and_related_work.md`；
   3. 反复在 `evidence_traceability.json` 与 `result.json` 之间搬运重复字段，浪费上下文与工具轮次。
 - **脚本自动处理（`scripts/intro_rw_auditor.py` + `scripts/verify_contract.py`）**：
-  1. **跨格式矩阵构建（`build-matrix`）**：自适应解析 `.bib`/`.json`/`.jsonl`/`.csv`/`.md` 文献池，产出 `citation_registry` 白名单与 `taxonomy_skeleton` 聚类骨架。
+  1. **跨格式矩阵构建（`build-matrix`）**：自适应解析 `.bib`/`.json`/`.jsonl`/`.csv`/`.md` 文献池，产出 `citation_registry` 白名单、`taxonomy_skeleton` 聚类骨架和 `author_anchor_candidates`；一步同时写出默认 `corpus_matrix.md`，包含带列结构的多维路线对比、证据→Gap 与贡献锚定三张工作草表。草表无年份罗列列，`TODO` 是必须用真实材料消除的待核实位。
   2. **2 级严控审计（`audit`）+ Direct-on-Output**：可直接从 `--result /app/output/result.json` 读取 `gap_to_evidence`/`research_gaps`/`gaps`、`contributions`/`contribution_matrix`、`taxonomy_groups`/`related_work_matrix`（`--traceability` 可选）：
      - **`HARD_ERROR`（阻断 `--final-out`，退出码 `1`）**：Gate 3 未注册引用、Gate 4 孤立空白、Gate 5 贡献失锚、Gate 6 占位符（`TODO`/`TBD`/`XXX`/`待补充`）、Gate 7 Harbor 契约失败。
      - **`ADVISORY_WARN`（高亮提示润色，绝不删除干净正式稿，退出码 `0`）**：Gate 1 套话开头提示、Gate 2 流水账节奏提示、缺失显式 `boundary` 或过强断言提示、单组 >5 篇拆分建议。

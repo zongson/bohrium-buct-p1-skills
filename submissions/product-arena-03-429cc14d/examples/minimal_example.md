@@ -1,6 +1,6 @@
-# Minimal Invocation Example — Writing-04 (`writing-citation-manager` v4.0)
+# Minimal Invocation Example — Writing-04 (`writing-citation-manager` v5.0)
 
-> **示例说明（Synthetic Example — 非正式评测答案）**：以下为最小合成样例，演示 V4 `inspect` 一键自动路由、Path A 单文件 Markdown 重排、Path B 外部 BibTeX 去重与格式化、以及 `audit-claims` 论断支撑表核验，仅用于说明接口与输出结构，不冒充正式评测答案。
+> **示例说明（Synthetic Example — 非正式评测答案）**：以下为最小合成样例，演示 V5 `inspect` 一键自动路由、Path A 单文件 Markdown 重排、Path B 外部 BibTeX 去重与格式化、以及 `audit-claims` 论断支撑表核验，仅用于说明接口与输出结构，不冒充正式评测答案。
 
 ---
 

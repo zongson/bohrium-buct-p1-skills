@@ -1,17 +1,10 @@
 #!/usr/bin/env python3
-"""Zero-dependency academic polishing tokenizer & deterministic clause-aware auditor (V4, Writing-02).
+"""Zero-dependency academic polishing pre-audit, tokenizer & clause-aware auditor (V5).
 
-Synthesizes engineering guards from binary-husky/gpt_academic and bahayonghang/academic-writing-skills:
-- Syntax-safe tokenization protecting LaTeX math, citations, float refs, code spans, and URLs
-- Smart lexical-Jaccard clause alignment distinguishing legitimate syntactic fronting/reordering
-  from true cross-clause hedge/negation migration (plus REVIEW_REQUIRED on ambiguous clause splits/merges)
-- Direct input support for plain text, Markdown, LaTeX, or JSON (auto-extracting revised text & edit ledger
-  from result.json when passed directly)
-- Exact conservation of numbers, signs, units, citations, cross-refs, LaTeX math, and locked glossary terms
-- Scientific whitelist exemptions (绝对误差, 绝对温度, 显著性, p < 0.05, statistical significance, absolute error)
-- EN+ZH AI hype cliché detection, 4-register checks (journal|grant|abstract|rebuttal), edit-ledger validation,
-  and --strict exit codes (0=clean, 1=hard errors, 2=warnings)
-- Explicit epistemic separation: always emits meaning_check="NEEDS-LLM"
+V5 adds ``pre-audit``: one source-only command emits sentence IDs plus lockable hedges,
+scope/negation windows, numeric/unit, math/citation/reference and explicit glossary anchors.
+It never judges source prose or blocks editing.  V4 invariant conservation, legitimate clause
+reordering, hard-error/heuristic separation and direct JSON auditing remain intact.
 """
 
 from __future__ import annotations
@@ -30,7 +23,7 @@ LATEX_CITE_RE = re.compile(r"\\(?:cite[a-z]*|ref|eqref|autoref|cref|Cref|label)\
 BRACKET_CITE_RE = re.compile(r"\[\s*\d+(?:\s*[-–,]\s*\d+)*\s*\]")
 AUTHOR_YEAR_RE = re.compile(r"\([A-Z][A-Za-z-]+(?:\s+et\s+al\.)?,\s*\d{4}[a-z]?\)")
 FLOAT_REF_RE = re.compile(
-    r"(?:\b(?:Fig(?:ure)?s?\.?|Table|Eq(?:uation)?s?\.?|Section)\s*S?\d+[a-z]?|(?:图|表|式)\s*\d+[a-z]?)",
+    r"(?:\b(?:Fig(?:ure)?s?\.?|Table|Eq(?:uation)?s?\.?|Section)\s*S?\d+(?:\.\d+)*[a-z]?|(?:图|表|式)\s*\d+(?:\.\d+)*[a-z]?)",
     re.IGNORECASE,
 )
 URL_RE = re.compile(r"https?://\S+")
@@ -122,6 +115,13 @@ HEDGE_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("提示", re.compile(r"提示")),
     ("倾向于", re.compile(r"倾向于")),
     ("在一定程度上", re.compile(r"在一定程度上")),
+]
+
+HIGH_RISK_SCOPE_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
+    ("quantifier", re.compile(r"\b(?:all|most|some|only|each|every|any|at\s+least|at\s+most|less\s+than|more\s+than|few|a\s+few)\b|所有|全部|大多数|部分|某些|任何|至少|至多|少于|超过|仅|只", re.IGNORECASE)),
+    ("condition_concession", re.compile(r"\b(?:although|though|whereas|if|unless|provided\s+that|only\s+if|while)\b|虽然|尽管|如果|若|除非|仅当", re.IGNORECASE)),
+    ("causal_correlational", re.compile(r"\b(?:caus(?:e|es|ed)|induc(?:e|es|ed)|driv(?:e|es|en)|associat(?:e|es|ed)\s+with|correlat(?:e|es|ed)\s+with)\b|导致|引起|相关|关联", re.IGNORECASE)),
+    ("comparison", re.compile(r"\b(?:higher|lower|greater|smaller|better|worse|superior|inferior)\s+than\b|高于|低于|优于|劣于", re.IGNORECASE)),
 ]
 
 NEG_EN_RE = re.compile(
@@ -297,6 +297,164 @@ def tokenize_document(raw: str, source_name: str = "manuscript") -> dict[str, An
         "sentence_count": len(sentences),
         "sentences": sentences,
         "acronyms": list(acronyms.values()),
+    }
+
+
+def _scope_window(text: str, start: int, end: int) -> str:
+    """Return a transparent clause-like window; semantic scope remains NEEDS-LLM."""
+    # One-character dot masking preserves offsets and avoids cutting at "Fig. 2" or decimals.
+    safe = ABBREV_RE.sub(lambda m: m.group(0)[:-1] + "\x01", text)
+    safe = DECIMAL_RE.sub(lambda m: m.group(0).replace(".", "\x01"), safe)
+    boundaries = [(m.start(), m.end()) for m in re.finditer(
+        r";|；|。|！|？|(?<=[.!?])\s+|,\s+(?:whereas|while|but|however|although|though|yet|because|since)\s+",
+        safe,
+        flags=re.IGNORECASE,
+    )]
+    # A fronted subordinate has a clause boundary at its licensed comma even when the
+    # main clause does not begin with a connective.
+    if FRONTED_EN_SUBORD_RE.match(text.strip()):
+        leading = len(text) - len(text.lstrip())
+        match = FRONTED_EN_COMMA_RE.search(text, leading)
+        if match:
+            boundaries.append((match.start(), match.end()))
+    elif FRONTED_ZH_SUBORD_RE.match(text.strip()) and "，" in text:
+        comma = text.find("，")
+        boundaries.append((comma, comma + 1))
+    left = max((right for _, right in boundaries if right <= start), default=0)
+    right = min((left for left, _ in boundaries if left >= end), default=len(text))
+    return text[left:right].strip()
+
+
+def _literal_spans(text: str, term: str) -> list[re.Match[str]]:
+    pattern = re.escape(term)
+    if term.isascii():
+        pattern = rf"(?<![A-Za-z0-9_]){pattern}(?![A-Za-z0-9_])"
+    return list(re.finditer(pattern, text, flags=re.IGNORECASE))
+
+
+def _glossary_lock_rules(glossary: dict[str, Any] | None) -> list[dict[str, str]]:
+    if not glossary:
+        return []
+    rules: list[dict[str, str]] = []
+    for entry in glossary.get("entries") or []:
+        if not isinstance(entry, dict):
+            continue
+        canonical = str(
+            entry.get("canonical") or entry.get("canonical_term") or entry.get("source") or entry.get("term") or ""
+        ).strip()
+        if canonical and (entry.get("locked") or entry.get("lock")):
+            rules.append({"rule": "locked", "term": canonical, "replacement": canonical})
+        banned = entry.get("banned_variants") or entry.get("banned") or []
+        if isinstance(banned, list):
+            for variant in banned:
+                if str(variant).strip():
+                    rules.append({"rule": "banned_variant", "term": str(variant), "replacement": canonical})
+    for term in glossary.get("locked") or []:
+        if isinstance(term, str) and term.strip():
+            rules.append({"rule": "locked", "term": term.strip(), "replacement": term.strip()})
+    if isinstance(glossary.get("banned"), dict):
+        for bad, good in glossary["banned"].items():
+            if str(bad).strip():
+                rules.append({"rule": "banned_variant", "term": str(bad), "replacement": str(good)})
+    unique: dict[tuple[str, str, str], dict[str, str]] = {}
+    for rule in rules:
+        unique[(rule["rule"], rule["term"], rule["replacement"])] = rule
+    return list(unique.values())
+
+
+def pre_audit_document(
+    raw: str, source_name: str = "manuscript", glossary: dict[str, Any] | None = None
+) -> dict[str, Any]:
+    """Extract source anchors to lock before polishing; this command has no quality verdict."""
+    normalized = raw.replace("\r\n", "\n").replace("\r", "\n")
+    tokenized = tokenize_document(normalized, source_name)
+    anchors: dict[str, list[dict[str, Any]]] = {
+        key: [] for key in (
+            "hedges", "strong_claims", "scope_markers", "negations", "numeric_units",
+            "formulas", "citations", "cross_references", "code_urls",
+        )
+    }
+    cursor = 0
+    for sentence in tokenized["sentences"]:
+        text = str(sentence["text"])
+        source_start = normalized.find(text, cursor)
+        if source_start < 0:
+            source_start = normalized.find(text)
+        source_start = source_start if source_start >= 0 else None
+        if source_start is not None:
+            cursor = source_start + len(text)
+
+        def add(category: str, match: re.Match[str], label: str = "", scope: str = "") -> None:
+            item: dict[str, Any] = {
+                "sent_id": sentence["sent_id"], "para_idx": sentence["para_idx"],
+                "text": match.group(0), "sentence_span": [match.start(), match.end()],
+                "char_span": [source_start + match.start(), source_start + match.end()] if source_start is not None else None,
+            }
+            if label:
+                item["label"] = label
+            if scope:
+                item["scope_window"] = scope
+                item["scope_status"] = "HEURISTIC_NEEDS-LLM"
+            anchors[category].append(item)
+
+        for label, pattern in HEDGE_PATTERNS:
+            for match in pattern.finditer(text):
+                add("hedges", match, label)
+        for label, pattern in STRONG_CLAIMS_PATTERNS:
+            for match in pattern.finditer(text):
+                add("strong_claims", match, label)
+        for label, pattern in HIGH_RISK_SCOPE_PATTERNS:
+            for match in pattern.finditer(text):
+                add("scope_markers", match, label)
+        for language, pattern in (("en", NEG_EN_RE), ("zh", NEG_ZH_RE)):
+            for match in pattern.finditer(text):
+                add("negations", match, language, _scope_window(text, match.start(), match.end()))
+
+        protected_spans = [
+            (m.start(), m.end()) for pattern in (MATH_RE, CODE_RE, LATEX_CITE_RE, BRACKET_CITE_RE, AUTHOR_YEAR_RE, FLOAT_REF_RE)
+            for m in pattern.finditer(text)
+        ]
+        unit_matches = list(NUM_UNIT_RE.finditer(text))
+        for match in NUM_RE.finditer(text):
+            if any(match.start() < right and match.end() > left for left, right in protected_spans):
+                continue
+            unit_match = next((u for u in unit_matches if u.start() == match.start()), None)
+            add("numeric_units", unit_match or match, "value+unit" if unit_match else "number")
+
+        for category, patterns in (
+            ("formulas", (MATH_RE,)),
+            ("citations", (LATEX_CITE_RE, BRACKET_CITE_RE, AUTHOR_YEAR_RE)),
+            ("cross_references", (FLOAT_REF_RE,)),
+            ("code_urls", (CODE_RE, URL_RE)),
+        ):
+            for pattern in patterns:
+                for match in pattern.finditer(text):
+                    add(category, match)
+
+    locked_terms: list[dict[str, Any]] = []
+    for rule in _glossary_lock_rules(glossary):
+        occurrences: list[dict[str, Any]] = []
+        for sentence in tokenized["sentences"]:
+            for match in _literal_spans(str(sentence["text"]), rule["term"]):
+                occurrences.append({
+                    "sent_id": sentence["sent_id"], "text": match.group(0),
+                    "sentence_span": [match.start(), match.end()],
+                })
+        locked_terms.append({**rule, "occurrences": occurrences})
+
+    return {
+        "schema_version": "writing-academic-polisher/pre-audit-v5",
+        "source_file": source_name,
+        "status": "anchors_ready_for_minimal_edit",
+        "severity": "ADVISORY_ONLY",
+        "meaning_check": "NEEDS-LLM",
+        "instruction": "Lock every listed anchor before editing; scope windows are heuristic, not semantic verdicts.",
+        "sentence_count": tokenized["sentence_count"],
+        "sentences": tokenized["sentences"],
+        "risk_summary": {key: len(value) for key, value in anchors.items()},
+        "anchors": anchors,
+        "locked_terms": locked_terms,
+        "acronym_candidates": tokenized["acronyms"],
     }
 
 
@@ -583,16 +741,49 @@ def audit_polish(
     aligned_o = {a["orig_idx"] for a in aligned}
     aligned_r = {a["rev_idx"] for a in aligned}
 
+    # A postposed condition can legitimately merge two source clauses into one revised
+    # clause.  Add high-overlap secondary links and compare the aggregate stance instead
+    # of misreading the surviving hedge as a migration.  Low-overlap edits stay review-only.
+    absorbed_o_to_r: dict[int, int] = {}
+    absorbed_r_to_o: dict[int, int] = {}
+    if len(orig_clauses) > len(rev_clauses):
+        for oi in range(len(orig_clauses)):
+            if oi in aligned_o:
+                continue
+            scored = sorted(
+                ((jaccard_overlap(_content_words(orig_clauses[oi]), _content_words(rc)), ri) for ri, rc in enumerate(rev_clauses)),
+                reverse=True,
+            )
+            if scored and scored[0][0] >= 0.20:
+                absorbed_o_to_r[oi] = scored[0][1]
+                aligned_o.add(oi)
+    elif len(rev_clauses) > len(orig_clauses):
+        for ri in range(len(rev_clauses)):
+            if ri in aligned_r:
+                continue
+            scored = sorted(
+                ((jaccard_overlap(_content_words(oc), _content_words(rev_clauses[ri])), oi) for oi, oc in enumerate(orig_clauses)),
+                reverse=True,
+            )
+            if scored and scored[0][0] >= 0.20:
+                absorbed_r_to_o[ri] = scored[0][1]
+                aligned_r.add(ri)
+
+    merged_clauses_preserved = 0
     for item in aligned:
         oi, oc = item["orig_idx"], item["orig_text"]
         ri, rc = item["rev_idx"], item["rev_text"]
-        ho = sum(_extract_clause_hedges(oc).values())
-        hr = sum(_extract_clause_hedges(rc).values())
-        no = sum(_extract_clause_negations(oc).values())
-        nr = sum(_extract_clause_negations(rc).values())
+        related_o = [oc] + [orig_clauses[x] for x, target in absorbed_o_to_r.items() if target == ri]
+        related_r = [rc] + [rev_clauses[x] for x, target in absorbed_r_to_o.items() if target == oi]
+        ho = sum(sum(_extract_clause_hedges(x).values()) for x in related_o)
+        hr = sum(sum(_extract_clause_hedges(x).values()) for x in related_r)
+        no = sum(sum(_extract_clause_negations(x).values()) for x in related_o)
+        nr = sum(sum(_extract_clause_negations(x).values()) for x in related_r)
 
         if item["reordered"] and ho == hr and no == nr:
             reordered_preserved += 1
+        if (len(related_o) > 1 or len(related_r) > 1) and ho == hr and no == nr:
+            merged_clauses_preserved += 1
 
         if ho > 0 and hr < ho:
             hedge_dropped_clauses.append(oi)
@@ -761,6 +952,7 @@ def audit_polish(
         "clause_count_original": len(orig_clauses),
         "clause_count_revised": len(rev_clauses),
         "reordered_clauses_preserved": reordered_preserved,
+        "merged_clauses_preserved": merged_clauses_preserved,
         "ledger_entries_checked": ledger_count,
         "similarity_ratio": round(sim, 4),
         "error_count": len(errors),
@@ -779,7 +971,7 @@ def _exit_code_for(rep: dict[str, Any], strict: bool) -> int:
 
 
 def run_self_test() -> int:
-    """Adversarial V4 self-test covering legitimate clause fronting, genuine hedge/negation swaps,
+    """Adversarial V5 self-test covering pre-audit, legitimate clause fronting/reordering, genuine hedge/negation swaps,
     ambiguous clause-count splits/merges, direct JSON extraction, invariants, whitelist, clichés, and --strict 0/1/2."""
     # 1. Clean minimal edit -> strict exit 0
     orig = "The results may suggest that catalyst A improves yield by 12.5% at 350 °C (Fig. 2) [1]. It did not reduce selectivity."
@@ -803,6 +995,13 @@ def run_self_test() -> int:
     assert r_front["passed"] and r_front["strict_passed"], f"False positive on legitimate clause fronting: {r_front}"
     assert r_front["reordered_clauses_preserved"] == 2, f"Expected 2 reordered preserved clauses: {r_front}"
     assert _exit_code_for(r_front, strict=True) == 0
+
+    # Reorder across a condition plus an independent clause; neither hedge nor negation may move.
+    reorder_o = "If Method A is used, it may improve yield; Method B did not change selectivity."
+    reorder_r = "Method B did not change selectivity; Method A may improve yield if it is used."
+    r_reorder = audit_polish(reorder_o, reorder_r, register="journal")
+    assert r_reorder["passed"] and r_reorder["strict_passed"], f"False positive on legal multi-clause reorder: {r_reorder}"
+    assert _exit_code_for(r_reorder, strict=True) == 0
 
     # 3. Genuine Method A/B clause-level hedge swap -> MUST FAIL with ERROR: clause_hedge_migration (exit 1)!
     mig_o = "Method A may improve yield; Method B did not change selectivity."
@@ -894,13 +1093,40 @@ def run_self_test() -> int:
     r_json = audit_polish(front_o, ext_txt, register="journal", revisions=ext_ledger, result_doc=ext_doc)
     assert r_json["passed"] and r_json["strict_passed"] and r_json["ledger_entries_checked"] == 1
 
-    print("polish_auditor.py V4 self-test PASSED (clause fronting, hedge/negation swaps, ambiguous counts, direct JSON, invariants, whitelist, clichés, 4 registers & --strict 0/1/2 verified)")
+    # 12. One-command source pre-audit: lockable anchors and heuristic negation scope, never a verdict.
+    pre_o = "Although catalytic conversion may improve yield, not all samples were stable at 350 °C; see Fig. 2 [1] and $E=mc^2$."
+    pre = pre_audit_document(pre_o, "adversarial.md", {
+        "locked": ["catalytic conversion"], "banned": {"catalytic transformation": "catalytic conversion"}
+    })
+    assert pre["status"] == "anchors_ready_for_minimal_edit" and pre["severity"] == "ADVISORY_ONLY"
+    assert pre["risk_summary"]["hedges"] == 1 and pre["risk_summary"]["negations"] == 1
+    assert "not all samples were stable at 350 °C" in pre["anchors"]["negations"][0]["scope_window"]
+    scope = pre["anchors"]["negations"][0]["scope_window"]
+    assert scope.startswith("not all samples") and "Although" not in scope
+    assert pre["anchors"]["numeric_units"][0]["text"] == "350 °C"
+    assert pre["risk_summary"]["formulas"] == 1 and pre["risk_summary"]["citations"] == 1
+    assert pre["risk_summary"]["cross_references"] == 1 and pre["anchors"]["hedges"][0]["char_span"] is not None
+    locked = next(x for x in pre["locked_terms"] if x["rule"] == "locked")
+    assert locked["term"] == "catalytic conversion" and locked["occurrences"][0]["sent_id"] == "S001"
+    banned = next(x for x in pre["locked_terms"] if x["rule"] == "banned_variant")
+    assert banned["replacement"] == "catalytic conversion" and banned["occurrences"] == []
+    json.dumps(pre, ensure_ascii=False)
+    decimal_ref = pre_audit_document("See Section 3.1 for details.")
+    assert decimal_ref["anchors"]["cross_references"][0]["text"] == "Section 3.1"
+    assert decimal_ref["anchors"]["numeric_units"] == []
+
+    print("polish_auditor.py V5 self-test PASSED (pre-audit locks/scope, legal fronting/reordering, hedge/negation swaps, direct JSON, invariants, whitelist, registers, exit 0/1/2)")
     return 0
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="Academic language polishing tokenizer & deterministic clause-aware auditor V4 (Writing-02).")
+    ap = argparse.ArgumentParser(description="Academic polishing pre-audit, tokenizer & clause-aware auditor V5 (Writing-02).")
     sub = ap.add_subparsers(dest="cmd")
+
+    p_pre = sub.add_parser("pre-audit", help="One-command source-only lock manifest: hedges, negation scope, numbers/units, math/citations and glossary anchors")
+    p_pre.add_argument("--input", required=True, help="Original manuscript (text/Markdown/LaTeX/JSON)")
+    p_pre.add_argument("--glossary", help="Optional case/user glossary JSON with locked/entries/banned rules")
+    p_pre.add_argument("--out", required=True, help="Output pre-audit JSON path")
 
     p_tok = sub.add_parser("tokenize", help="Tokenize manuscript (plain text/Markdown/LaTeX/JSON) into protected sentence units and extract acronyms")
     p_tok.add_argument("--input", required=True)
@@ -917,11 +1143,23 @@ def main() -> int:
     p_au.add_argument("--result")
     p_au.add_argument("--report")
 
-    ap.add_argument("--self-test", action="store_true", help="Run built-in adversarial V4 self-test")
+    ap.add_argument("--self-test", action="store_true", help="Run built-in adversarial V5 self-test")
     args = ap.parse_args()
 
     if args.self_test:
         return run_self_test()
+    if args.cmd == "pre-audit":
+        inp = Path(args.input)
+        raw_txt, _, _ = load_text_input(inp, role="original")
+        glossary = json.loads(Path(args.glossary).read_text(encoding="utf-8-sig")) if args.glossary else None
+        report = pre_audit_document(raw_txt, inp.name, glossary)
+        Path(args.out).parent.mkdir(parents=True, exist_ok=True)
+        Path(args.out).write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+        print(
+            f"Pre-audited {report['sentence_count']} sentences; "
+            f"{sum(report['risk_summary'].values())} source anchors and {len(report['locked_terms'])} glossary locks -> {args.out}"
+        )
+        return 0
     if args.cmd == "tokenize":
         inp = Path(args.input)
         raw_txt, _, _ = load_text_input(inp, role="original")

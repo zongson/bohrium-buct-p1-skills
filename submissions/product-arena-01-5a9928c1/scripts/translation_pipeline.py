@@ -1,32 +1,23 @@
 #!/usr/bin/env python3
-"""Zero-dependency academic literature translation pipeline (V4) for Reading-03.
+"""Zero-dependency academic literature translation pipeline (V5) for Reading-03.
 
-V4 Upgrades (1-Command Prep + Direct-on-Output Verify + Zero False-Positive Calibration):
-  - segment [--out-glossary <path>] [--existing-glossary <path>]: schema-adaptive segmentation
-    (Markdown/TXT/JSON/JATS XML/PDF) with stable para_id, char offsets, collision-free
-    placeholders (MATH/CITE/URL/CODE/REF/NUM), AND optional 1-command glossary template export.
-  - glossary-init: 100% backward-compatible standalone glossary extractor with lock=true.
-  - verify --target <path> [--strict] (alias --translated): directly accepts /app/output/result.json
-    (auto-detecting aligned_paragraphs / bilingual_pairs / translations / paragraphs / segments),
-    bilingual Markdown tables / side-by-side files, or plain-text translated documents.
-    Calibrated 2-tier severity:
-      * HARD_ERROR (rc=1): paragraph count/ID mismatch, empty/untranslated copy, true numeric
-        mismatch (5 mg -> 50 mg), cross-group A/B number swap, dropped LaTeX/citation/URL/code
-        placeholder, locked glossary term violation across sections.
-      * REVIEW_WARN (rc=0 default, rc=2 only under --strict): exact Fraction SI unit equivalence
-        (5 mg <-> 0.005 g, 25 °C <-> 298.15 K), subtle negation/hedging phrasing nuance, ref check.
+V5 keeps V4's direct 3-step workflow and adds a one-command source quality/risk report,
+collision/lock adversarial tests, and consumptive numeric matching (duplicate quantities
+cannot share one target occurrence).  The only mandatory runtime is Python stdlib.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import shutil
 import subprocess
 import tempfile
 import xml.etree.ElementTree as ET
 from collections import Counter
+from contextlib import contextmanager
 from fractions import Fraction
 from pathlib import Path
 from typing import Any
@@ -246,6 +237,37 @@ def compare_quantity_to_targets(src_q: dict[str, Any], tgt_qs: list[dict[str, An
     return "mismatch"
 
 
+def match_quantities_consumptively(
+    src_qs: list[dict[str, Any]], tgt_qs: list[dict[str, Any]]
+) -> list[tuple[dict[str, Any], str, dict[str, Any] | None]]:
+    """Match each source quantity to one unused target, preferring exact over SI-equivalent.
+
+    V4 searched the whole target list independently for every source item; consequently two
+    source occurrences of ``5 mg`` could both consume one target ``5 mg``.  Two-pass matching
+    preserves the V4 equivalence policy while making occurrence cardinality observable.
+    """
+    unused = set(range(len(tgt_qs)))
+    verdicts: list[tuple[dict[str, Any], str, dict[str, Any] | None]] = [
+        (sq, "pending", None) for sq in src_qs
+    ]
+    for mode in ("exact", "unit_conversion_review"):
+        for idx, (sq, verdict, _) in enumerate(verdicts):
+            if verdict != "pending":
+                continue
+            for tidx in sorted(unused):
+                tq = tgt_qs[tidx]
+                is_match = (
+                    tq["unit_key"] == sq["unit_key"] and tq["value"] == sq["value"]
+                    if mode == "exact"
+                    else tq["family"] == sq["family"] and tq["base_value"] == sq["base_value"]
+                )
+                if is_match:
+                    verdicts[idx] = (sq, mode, tq)
+                    unused.remove(tidx)
+                    break
+    return [(sq, "mismatch" if verdict == "pending" else verdict, tq) for sq, verdict, tq in verdicts]
+
+
 # Group binding extraction for cross-group swap detection
 GROUP_PATTERNS: list[tuple[re.Pattern[str], str]] = [
     (re.compile(r"\b(?:Group|Cohort|Sample|Condition|Arm|Batch|Set|Treatment)\s+([A-Z]|\d+|[IVX]+)\b", re.IGNORECASE), "EN_LABELED"),
@@ -274,7 +296,11 @@ NAMED_GROUP_MAP = {
     "突变体": "MUTANT",
 }
 FIRST_NUM_RE = re.compile(
-    r"([+-]?\d+(?:\.\d+)?)\s*(%|pg|ng|ug|µg|μg|mg|kg|g|nL|nl|uL|µL|μL|ul|mL|ml|L|nm|um|µm|μm|mm|cm|km|m|ms|min|hr|h|s|mV|kV|V|mA|A|mW|kW|W|kPa|MPa|GPa|Pa|°C|℃|K)?"
+    r"([+-]?\d+(?:\.\d+)?)\s*"
+    r"(nmol|umol|µmol|μmol|mmol|mol|kPa|MPa|GPa|Pa|mL|ml|nL|nl|uL|µL|μL|ul|L|"
+    r"pg|ng|ug|µg|μg|mg|kg|g|nm|um|µm|μm|mm|cm|km|min|ms|us|µs|μs|sec|hr|h|s|m|"
+    r"uV|µV|μV|mV|kV|V|uA|µA|μA|mA|A|uW|µW|μW|mW|kW|W|kJ|MJ|J|"
+    r"nM|uM|µM|μM|mM|M|°C|℃|K|%)?(?![A-Za-z0-9_])"
 )
 
 
@@ -877,6 +903,102 @@ def extract_glossary_candidates(
     return {"schema_version": "reading-academic-translator/glossary-v4", "entries": ranked}
 
 
+def build_quality_report(
+    seg_doc: dict[str, Any], glossary_doc: dict[str, Any] | list[Any] | None = None
+) -> dict[str, Any]:
+    """Build a source-only preflight ledger; every item is an anchor, never a draft answer."""
+    paragraphs = list(seg_doc.get("paragraphs", []))
+    token_counts: Counter[str] = Counter()
+    protected_anchors: list[dict[str, Any]] = []
+    numeric_anchors: list[dict[str, Any]] = []
+    group_anchors: list[dict[str, Any]] = []
+    stance_anchors: list[dict[str, Any]] = []
+
+    for p in paragraphs:
+        pid, sec = str(p.get("para_id", "")), str(p.get("section", "Document"))
+        source = str(p.get("source_text", ""))
+        for tok, raw in (p.get("protected_tokens") or {}).items():
+            kind = str(tok).split("_", 1)[0].strip("[")
+            token_counts[kind] += 1
+            item = {"para_id": pid, "section": sec, "token": tok, "source_text": raw}
+            protected_anchors.append(item)
+            if kind == "NUM":
+                numeric_anchors.append(item)
+        bindings = _extract_group_bindings(source)
+        for group, binding in sorted(bindings.items()):
+            group_anchors.append({
+                "para_id": pid, "section": sec, "group": group, "label": binding["label"],
+                "quantity": binding["raw_val"], "family": binding["family"],
+                "base_value_exact": str(binding["base_value"]),
+            })
+        neg_hits = [m.group(0) for m in NEG_EN_RE.finditer(source)]
+        hedge_hits = [m.group(0) for m in HEDGE_EN_RE.finditer(source)]
+        if neg_hits or hedge_hits:
+            stance_anchors.append({
+                "para_id": pid, "section": sec, "negation_cues": neg_hits,
+                "hedge_cues": hedge_hits, "source_text": source,
+            })
+
+    locked_terms: list[dict[str, Any]] = []
+    for entry in _normalize_glossary_entries(glossary_doc):
+        source = str(entry.get("source") or entry.get("en") or entry.get("term") or "").strip()
+        if not source:
+            continue
+        occurrences = [
+            str(p.get("para_id", "")) for p in paragraphs
+            if source.lower() in str(p.get("source_text", "")).lower()
+        ]
+        locked_terms.append({
+            "source": source,
+            "aliases": list(entry.get("aliases", [])),
+            "target": str(entry.get("target") or entry.get("zh") or "").strip(),
+            "lock": bool(entry.get("lock", True)),
+            "preserve_verbatim": bool(entry.get("preserve_verbatim", False)),
+            "priority": str(entry.get("priority", "extracted")),
+            "occurrences": occurrences,
+        })
+
+    review: list[dict[str, str]] = [
+        {"severity": "ADVISORY_WARN", "type": "source_extraction", "detail": w}
+        for w in seg_doc.get("warnings", [])
+    ]
+    for term in locked_terms:
+        if term["lock"] and not term["target"] and not term["preserve_verbatim"]:
+            review.append({
+                "severity": "ADVISORY_WARN", "type": "glossary_target_unset",
+                "detail": f"Choose and lock a target for {term['source']!r} before drafting.",
+            })
+    continuations = [str(p.get("para_id")) for p in paragraphs if p.get("continuation_hint")]
+    if continuations:
+        review.append({
+            "severity": "ADVISORY_WARN", "type": "continuation_context",
+            "detail": f"Carry context across paragraphs without merging IDs: {continuations}",
+        })
+
+    block_counts = Counter(str(p.get("block_type", "body")) for p in paragraphs)
+    section_counts = Counter(str(p.get("section", "Document")) for p in paragraphs)
+    pages = [int(p.get("page", 1) or 1) for p in paragraphs]
+    return {
+        "schema_version": "reading-academic-translator/preflight-v5",
+        "source_file": seg_doc.get("source_file"),
+        "source_format": seg_doc.get("source_format"),
+        "status": "source_review_required" if review else "ready_for_locked_translation",
+        "severity_policy": "Preflight findings are ADVISORY_WARN and never block drafting; verify owns HARD_ERROR.",
+        "paragraph_count": len(paragraphs),
+        "page_range": [min(pages), max(pages)] if pages else [],
+        "sections": dict(section_counts),
+        "block_types": dict(block_counts),
+        "protected_token_counts": dict(token_counts),
+        "protected_anchors": protected_anchors,
+        "numeric_anchors": numeric_anchors,
+        "cross_group_baseline": group_anchors,
+        "negation_hedge_anchors": stance_anchors,
+        "locked_terms": locked_terms,
+        "review_warnings": review,
+        "meaning_check": "NEEDS-LLM",
+    }
+
+
 def _extract_target_text_from_item(item: dict[str, Any], src_hint: str = "") -> str:
     """Adaptively extract translated target text from a bilingual pair dict."""
     for k in TARGET_TEXT_KEYS:
@@ -1171,20 +1293,16 @@ def verify_translation(
                     else:
                         checklist.append({"para_id": pid, "section": sec, "severity": "HARD_ERROR", "type": "numeric_mismatch", "detail": f"Tolerance value altered: {raw_val}"})
 
-        # 2) Exact Fraction SI unit quantity verification
+        # 2) Exact Fraction SI unit quantity verification (one target per source occurrence)
         src_qs = extract_quantities(stxt)
         tgt_qs = extract_quantities(ttxt)
-        for sq in src_qs:
+        for sq, verdict, matched_tq in match_quantities_consumptively(src_qs, tgt_qs):
             num_checks += 1
-            verdict = compare_quantity_to_targets(sq, tgt_qs)
             if verdict == "exact":
                 num_hits += 1
             elif verdict == "unit_conversion_review":
                 num_hits += 1
-                equiv_tgt = next(
-                    (tq["raw"] for tq in tgt_qs if tq["family"] == sq["family"] and tq["base_value"] == sq["base_value"]),
-                    "",
-                )
+                equiv_tgt = matched_tq["raw"] if matched_tq else ""
                 item = {
                     "para_id": pid,
                     "section": sec,
@@ -1299,9 +1417,20 @@ def compute_exit_code(report: dict[str, Any], strict: bool = False) -> int:
     return 0
 
 
+@contextmanager
+def _self_test_directory():
+    """Use normal mkdir so restricted Windows sandboxes do not inherit mkdtemp-only ACLs."""
+    path = Path(tempfile.gettempdir()) / f"reading03_v5_selftest_{os.getpid()}"
+    path.mkdir(parents=True, exist_ok=True)
+    try:
+        yield str(path)
+    finally:
+        shutil.rmtree(path, ignore_errors=True)
+
+
 def run_self_test() -> int:
-    """Adversarial V4 self-test covering 1-command segment --out-glossary, direct verify on result.json & MD table,
-    Fraction SI review vs hard mismatch, cross-group swap, glossary lock, and --strict 0/1/2 exit codes.
+    """Adversarial V5 tests for multi-format segmentation, collision-free locks, preflight,
+    direct output verification, consumptive quantities, SI warnings, group swaps and exit codes.
     """
     md_sample = (
         "# Abstract\n\n"
@@ -1311,7 +1440,7 @@ def run_self_test() -> int:
     )
 
     # 1. 1-command segment --out-glossary (plus schema-adaptive JSON & JATS XML)
-    with tempfile.TemporaryDirectory() as td:
+    with _self_test_directory() as td:
         td_path = Path(td)
         src_md = td_path / "demo.md"
         src_md.write_text(md_sample, encoding="utf-8")
@@ -1330,6 +1459,23 @@ def run_self_test() -> int:
         assert any(k.startswith("[[CODE_") for k in p2_tokens)
         assert any(k.startswith("[[URL_") for k in p2_tokens)
         assert any(k.startswith("[[CITE_") for k in p2_tokens)
+
+        # Collision-free placeholder and case-glossary precedence are deterministic.
+        collision_text, collision_map = protect_text(r"Literal [[MATH_1]] plus $x_i$")
+        assert "Literal [[MATH_1]]" in collision_text and "[[MATH_2]]" in collision_text
+        assert collision_map["[[MATH_2]]"] == "$x_i$"
+        merged = extract_glossary_candidates(segs_md, {"entries": [{
+            "source": "high-entropy oxides", "aliases": ["HEOs"],
+            "target": "案例锁定高熵氧化物", "lock": True,
+        }]})
+        merged_heo = next(e for e in merged["entries"] if e["source"] == "high-entropy oxides")
+        assert merged_heo["target"] == "案例锁定高熵氧化物" and merged_heo["priority"] == "case_provided"
+        preflight = build_quality_report(segs_md, merged)
+        assert len(preflight["cross_group_baseline"]) == 2
+        assert preflight["protected_token_counts"]["MATH"] == 1
+        assert preflight["negation_hedge_anchors"] and preflight["locked_terms"]
+        assert all(x["severity"] == "ADVISORY_WARN" for x in preflight["review_warnings"])
+        json.dumps(preflight, ensure_ascii=False)  # exact Fraction baselines must be serializable
 
         # 2. Direct verify on /app/output/result.json using custom 'bilingual_pairs' + embedded glossary
         result_json_doc = {
@@ -1382,6 +1528,11 @@ def run_self_test() -> int:
     segs_xml = segment_jats_xml(jats, "demo.xml")
     assert [p["block_type"] for p in segs_xml["paragraphs"]] == ["title", "abstract", "heading", "body", "caption"]
 
+    segs_txt = segment_text("Plain text first paragraph.\n\nSecond paragraph at 120 ms.", "demo.txt", "text")
+    assert segs_txt["paragraph_count"] == 2 and segs_txt["paragraphs"][1]["protected_tokens"]
+    segs_pages = segment_json_object({"pages": [{"page": 2, "text": "Page two A.\n\nPage two B."}]}, "pages.json")
+    assert segs_pages["paragraph_count"] == 2 and all(p["page"] == 2 for p in segs_pages["paragraphs"])
+
     # 3. Exact Fraction SI unit equivalence (5 mg -> 0.005 g, 25 °C -> 298.15 K) -> REVIEW_WARN (rc=0 default, rc=2 --strict)
     conv_tr = {
         "bilingual_pairs": [
@@ -1402,6 +1553,15 @@ def run_self_test() -> int:
     assert compare_quantity_to_targets(extract_quantities("500 mL")[0], extract_quantities("0.5 L")) == "unit_conversion_review"
     assert compare_quantity_to_targets(extract_quantities("1000 kPa")[0], extract_quantities("1 MPa")) == "unit_conversion_review"
     assert compare_quantity_to_targets(extract_quantities("5 mg")[0], extract_quantities("50 mg")) == "mismatch"
+    duplicate_match = match_quantities_consumptively(
+        extract_quantities("5 mg and 5 mg"), extract_quantities("5 mg")
+    )
+    assert [v for _, v, _ in duplicate_match] == ["exact", "mismatch"]
+    equivalent_groups = detect_cross_group_swaps(
+        "Group A waited 120 ms and Group B waited 3 s.",
+        "A组等待 0.12 s，B组等待 0.05 min。",
+    )
+    assert equivalent_groups == [], f"Exact SI-equivalent group values must not be hard errors: {equivalent_groups}"
 
     # 4. Hard numeric mismatch (5 mg -> 50 mg) + Cross-group A/B swap + glossary drift + placeholder loss -> HARD_ERROR (rc=1)
     bad_tr = {
@@ -1421,19 +1581,20 @@ def run_self_test() -> int:
     assert "math_placeholder_loss" in types and "citation_mismatch" in types and "url_loss" in types and "code_loss" in types
     assert "negation_polarity_drift" in types and "hedge_inflation" in types
 
-    print("translation_pipeline.py V4 self-test PASSED (1-cmd segment+glossary, direct verify on result.json & MD table, Fraction SI REVIEW_WARN vs HARD_ERROR, cross-group swap, glossary lock, --strict 0/1/2)")
+    print("translation_pipeline.py V5 self-test PASSED (multi-format, collision-free locks, preflight, direct verify, consumptive Fraction SI matching, group swaps, exit 0/1/2)")
     return 0
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="Academic literature translation pipeline (V4) for Reading-03.")
+    ap = argparse.ArgumentParser(description="Academic literature translation pipeline (V5) for Reading-03.")
     sub = ap.add_subparsers(dest="cmd")
 
     p_seg = sub.add_parser("segment", help="Schema-adaptive segmentation (MD/TXT/JSON/JATS XML/PDF) + optional 1-command glossary export")
     p_seg.add_argument("--input", required=True, help="Source document path")
     p_seg.add_argument("--out", required=True, help="Output JSON path for segments")
     p_seg.add_argument("--out-glossary", default=None, help="Optional: also emit initial lock=true glossary template in the same command")
-    p_seg.add_argument("--existing-glossary", default=None, help="Optional case/user glossary JSON merged with top precedence when --out-glossary is set")
+    p_seg.add_argument("--existing-glossary", default=None, help="Optional case/user glossary JSON merged with top precedence when exporting a glossary or quality report")
+    p_seg.add_argument("--quality-report", default=None, help="Optional source-only preflight JSON: protected/numeric/group/stance anchors, lock list and nonblocking warnings")
 
     p_gl = sub.add_parser("glossary-init", help="Standalone glossary extractor (backward-compatible) with lock=true")
     p_gl.add_argument("--segments", required=True, help="Path to segments.json")
@@ -1452,7 +1613,7 @@ def main() -> int:
     p_ver.add_argument("--out", default=None, help="Optional output path for QA report JSON")
     p_ver.add_argument("--strict", action="store_true", help="Exit 2 if any REVIEW_WARN / unit_conversion_review items remain")
 
-    ap.add_argument("--self-test", action="store_true", help="Run built-in adversarial V4 self-test")
+    ap.add_argument("--self-test", action="store_true", help="Run built-in adversarial V5 self-test")
     args = ap.parse_args()
 
     if args.self_test:
@@ -1464,16 +1625,23 @@ def main() -> int:
         Path(args.out).parent.mkdir(parents=True, exist_ok=True)
         Path(args.out).write_text(json.dumps(res, ensure_ascii=False, indent=2), encoding="utf-8")
         msg = f"Segmented {res['paragraph_count']} paragraphs ({res['source_format']}) to {args.out}"
-        if args.out_glossary:
+        gl = None
+        if args.out_glossary or args.quality_report:
             existing = (
                 json.loads(Path(args.existing_glossary).read_text(encoding="utf-8-sig"))
                 if args.existing_glossary and Path(args.existing_glossary).exists()
                 else None
             )
             gl = extract_glossary_candidates(res, existing_glossary=existing)
+        if args.out_glossary and gl is not None:
             Path(args.out_glossary).parent.mkdir(parents=True, exist_ok=True)
             Path(args.out_glossary).write_text(json.dumps(gl, ensure_ascii=False, indent=2), encoding="utf-8")
             msg += f" + extracted {len(gl['entries'])} locked glossary candidates to {args.out_glossary}"
+        if args.quality_report and gl is not None:
+            quality = build_quality_report(res, gl)
+            Path(args.quality_report).parent.mkdir(parents=True, exist_ok=True)
+            Path(args.quality_report).write_text(json.dumps(quality, ensure_ascii=False, indent=2), encoding="utf-8")
+            msg += f" + wrote {len(quality['review_warnings'])} nonblocking preflight findings to {args.quality_report}"
         print(msg)
         return 0
 

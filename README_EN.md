@@ -1,6 +1,6 @@
 <div align="center">
 
-# Bohrium × BUCT Scientific Agent Skills (V4)
+# Bohrium × BUCT Scientific Agent Skills (V5)
 
 **Complete Open-Source Harbor Skill Suite for All 10 Challenges in Bohrium × BUCT Product Arena (Phase 1)**
 
@@ -9,7 +9,7 @@
 ![Skills](https://img.shields.io/badge/Harbor_Skills-10_Challenges-0969da)
 ![Python](https://img.shields.io/badge/Python-3.9%2B_Zero--Dependency-2da44e)
 ![Validation](https://img.shields.io/badge/Self--Tests-21%2F21_Passing-2da44e)
-![Version](https://img.shields.io/badge/Release-V4.0-8250df)
+![Version](https://img.shields.io/badge/Release-V5.0-8250df)
 
 </div>
 
@@ -19,14 +19,23 @@
 
 This repository provides original, self-contained **Harbor Agent Skills** covering all **10 scientific reading and academic writing challenges** (5 Reading + 5 Writing) from the **Bohrium × BUCT Product Arena P1**.
 
-Each Skill synthesizes battle-tested engineering mechanisms from leading high-star open-source projects on GitHub and has been iteratively refined to **V4** specifically for the **Harbor Runtime Contract** (64 model requests / 900s execution budget, strict `output_contract` compliance, zero fabricated facts, and verifiable provenance).
+Each Skill synthesizes battle-tested engineering mechanisms from leading high-star open-source projects on GitHub and has been iteratively refined to **V5** specifically for the **Harbor Runtime Contract** (64 model requests / 900s execution budget, strict `output_contract` compliance, zero fabricated facts, and verifiable provenance).
 
-### V4 Engineering Principles
+### V5 Engineering Principles
 
 1. **Zero Mandatory External Dependencies + Runtime Capability Probing**: Every core engine runs purely on Python 3 standard library while gracefully probing optional container tools (`pymupdf`, `pdfplumber`, `pdftotext`, `pdftoppm`, `tesseract`, `xelatex`, `pdflatex`, `biber`, `fc-list`, etc.).
 2. **Direct-on-Input, Low-Friction 3-Step Pipelines**: Eliminates redundant proprietary intermediate schemas—engines ingest `/input/` files adaptively and audit `/app/output/result.json` + editable final deliverables directly, preserving LLM budget for core scientific fidelity.
 3. **2-Tier Severity Separation (Zero False-Positive Blocking)**: Strictly separates objective `HARD_ERROR`s (hallucinated citations/anchors, real numeric conflicts, contract failures, cross-paper metadata leaks) from `REVIEW`/`ADVISORY` signals (exact SI unit equivalences, digit-transposition review alerts, stylistic hints).
 4. **End-to-End Verification & Contract Gatekeeping**: Every Skill bundles a recursive `verify_contract.py`, adversarial `--self-test` suites, a field edge-case checklist (`references/field_checklist.md`), and a clearly labeled synthetic walkthrough (`examples/minimal_example.md`).
+
+### V5 Additions
+
+- Reading-01 and Writing-13 add non-multimodal geometry/font risk audits, producing `layout_quality_report.md` and `pdf_layout_audit.json` respectively.
+- Reading-03 adds a source risk/quality report; Writing-02 adds `pre-audit` to lock hedges, negation, numbers, formulas, and citations before editing.
+- Reading-10 strengthens evidence, condition, provenance-role, and conflict-disclosure audits; Reading-15 emits cross-paper shared entity candidates without automatic merging.
+- Reading-14 strengthens valid/invalid assertion isolation; Writing-04 retains its dual-entry workflow and expands false-positive and claim-support regressions.
+- Writing-08 directly emits multidimensional comparison, gap, and contribution-anchor Markdown skeletons; Writing-09 adds exact unit-equivalence and leakage adversarial regressions.
+- Entry instructions are more compact, objective errors remain separate from advisory review, and all 21 script self-tests pass.
 
 ---
 
@@ -41,7 +50,7 @@ Each Skill synthesizes battle-tested engineering mechanisms from leading high-st
 
 ### Part I · Scientific Reading (5 Challenges)
 
-| ID | Challenge | Challenge Slug | OSS Benchmarks Synthesized | Key V4 Capabilities | Quick Links |
+| ID | Challenge | Challenge Slug | OSS Benchmarks Synthesized | Key V5 Capabilities | Quick Links |
 |---|---|---|---|---|---|
 | Reading-01 | Scientific PDF & Document Parsing | `product-arena-08-3027d350` | `docling` · `marker` · `MinerU` · `pymupdf4llm` | Sparse 2-column guarded XY-Cut, vector booktabs/whitespace table recovery, `--ocr-pages` non-overlapping OCR overlay, **page-level coverage reconciliation & missing-line auto-recovery**, `render` PNG inspection | [SKILL.md](submissions/product-arena-08-3027d350/SKILL.md) · [README](submissions/product-arena-08-3027d350/README.md) · [Engine](submissions/product-arena-08-3027d350/scripts/pdf_parser_toolkit.py) |
 | Reading-03 | Academic Literature Translation | `product-arena-01-5a9928c1` | `PDFMathTranslate` · `BabelDOC` | 1-command `segment --out-glossary` with locked glossary & formula/citation/URL placeholders, **exact `Fraction` SI unit equivalence review**, cross-group A/B number swap detection, direct `result.json` verification | [SKILL.md](submissions/product-arena-01-5a9928c1/SKILL.md) · [README](submissions/product-arena-01-5a9928c1/README.md) · [Engine](submissions/product-arena-01-5a9928c1/scripts/translation_pipeline.py) |
@@ -51,7 +60,7 @@ Each Skill synthesizes battle-tested engineering mechanisms from leading high-st
 
 ### Part II · Academic Writing (5 Challenges)
 
-| ID | Challenge | Challenge Slug | OSS Benchmarks Synthesized | Key V4 Capabilities | Quick Links |
+| ID | Challenge | Challenge Slug | OSS Benchmarks Synthesized | Key V5 Capabilities | Quick Links |
 |---|---|---|---|---|---|
 | Writing-02 | Academic Language Polishing | `product-arena-02-7051d92d` | `gpt_academic` · `academic-writing-skills` | Minimal-edit preservation, **Jaccard content-word aligned clause hedge/negation migration detection** (separating legitimate clause fronting from silent claim shifts), scientific whitelist, EN/ZH AI cliché blocker, 4-register playbook & 7-column edit ledger | [SKILL.md](submissions/product-arena-02-7051d92d/SKILL.md) · [README](submissions/product-arena-02-7051d92d/README.md) · [Engine](submissions/product-arena-02-7051d92d/scripts/polish_auditor.py) |
 | Writing-04 | References & Citation Management | `product-arena-03-429cc14d` | `bibtex-tidy` · `zotero-better-bibtex` · `refchecker` · `OneCite` · `bib-check` | 1-command `inspect` auto-router, **single-file Markdown `audit-md`/`reorder-md` with code/math/comment/link masking**, explainable BibTeX/RIS/EndNote/CSL-JSON deduplication, GB/T 7714-2015 & APA 7th formatters, `audit-claims` support matrix | [SKILL.md](submissions/product-arena-03-429cc14d/SKILL.md) · [README](submissions/product-arena-03-429cc14d/README.md) · [Engine](submissions/product-arena-03-429cc14d/scripts/citation_manager.py) |
@@ -63,7 +72,7 @@ Each Skill synthesizes battle-tested engineering mechanisms from leading high-st
 
 ## Repository Structure
 
-Every submission follows a uniform Harbor-compliant layout (7–9 UTF-8 text files per skill, 90–137 KB total, well below the 50-file / 2 MB limit):
+Every submission follows a uniform Harbor-compliant layout (7–9 UTF-8 text files per skill, 90–158 KB total, well below the 50-file / 2 MB limit):
 
 ```text
 submissions/<challenge-id>/

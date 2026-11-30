@@ -1,6 +1,6 @@
 # Minimal Synthetic Example — Writing-02 (`示例 — 非正式评测答案`)
 
-> **DISCLAIMER / 声明**: This document is a **synthetic minimal example (`示例 — 非正式评测答案`)** illustrating the V4 3-step direct-on-input workflow, smart clause-fronting vs. migration auditing, mandatory 7-column sentence-level edit ledger, and Harbor `result.json` contract for `writing-academic-polisher`. It does **NOT** correspond to any formal evaluation case or real paper.
+> **DISCLAIMER / 声明**: This document is a **synthetic minimal example (`示例 — 非正式评测答案`)** illustrating the V5 3-step direct-on-input workflow, smart clause-fronting vs. migration auditing, mandatory 7-column sentence-level edit ledger, and Harbor `result.json` contract for `writing-academic-polisher`. It does **NOT** correspond to any formal evaluation case or real paper.
 
 ---
 
@@ -18,14 +18,15 @@ XRD analysis confirm no phase change occurred, and the catalytic conversion rema
 
 ---
 
-## 2. Step 1: Optional Syntax-Safe Tokenization
+## 2. Step 1: One-Command Source Pre-Audit & Lock Manifest
 
 ```bash
-python3 -B scripts/polish_auditor.py tokenize \
+python3 -B scripts/polish_auditor.py pre-audit \
   --input /app/work/sample_orig.md \
-  --out /app/work/tokenized.json
+  --glossary /app/work/glossary.json \
+  --out /app/work/pre_audit.json
 ```
-Extracts `S001`–`S003` with protected tokens (`350 °C`, `2.5 MPa`, `[1, 2]`, `84.3%`, `Fig. 2`, `50 h`) and flags unexpanded acronym `XRD`.
+The source-only JSON supplies `S001`–`S003`, hedges and heuristic negation scopes, numeric anchors (`350 °C`, `2.5 MPa`, `84.3%`, `50 h`), formulas/citations/references (`[1, 2]`, `Fig. 2`), acronym candidates (`XRD`), and explicit locked/banned glossary occurrences. It is `ADVISORY_ONLY` and does not produce polished text.
 
 ---
 
@@ -40,7 +41,7 @@ Catalytic conversion remained stable at 84.3% (p < 0.05) in Fig. 2, although sur
 X-ray diffraction (XRD) analysis confirmed that no phase change occurred, and catalytic conversion remained stable.
 ```
 
-*(Note on `S002`: Fronting the main clause while keeping `although surface coking may reduce activity` intact is legitimate syntactic reordering. V4's lexical-Jaccard clause aligner recognizes the aligned partners preserve `may` and `did not` with zero false-positive errors.)*
+*(Note on `S002`: Fronting the main clause while keeping `although surface coking may reduce activity` intact is legitimate syntactic reordering. V5's lexical-Jaccard clause aligner recognizes the aligned partners preserve `may` and `did not` with zero false-positive errors.)*
 
 ### Mandatory 7-Column Edit Ledger (`/app/output/revision_table.md`)
 
@@ -52,7 +53,7 @@ X-ray diffraction (XRD) analysis confirmed that no phase change occurred, and ca
 
 ---
 
-## 4. Step 3: Direct-on-JSON Strict Audit & Harbor Contract Gate
+## 4. Step 3: Direct-on-JSON Tiered Audit & Harbor Contract Gate
 
 `polish_auditor.py audit` can audit `/app/output/result.json` directly (extracting `polished_text` and `revision_table` automatically):
 
@@ -62,7 +63,6 @@ python3 -B scripts/polish_auditor.py audit \
   --revised /app/output/result.json \
   --glossary /app/work/glossary.json \
   --register journal \
-  --strict \
   --case /tmp/demo_input/case.json \
   --report /app/work/audit_report.json
 

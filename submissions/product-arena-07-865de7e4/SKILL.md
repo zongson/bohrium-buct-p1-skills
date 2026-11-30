@@ -1,139 +1,101 @@
 ---
 name: writing-latex-compiler
-description: "Dual-mode academic LaTeX authoring, template adaptation, static auditing, root-cause repair, and reproducible compilation (写作13｜LaTeX 写作与编译). Supports both Mode A (from-scratch publication-grade LaTeX authoring from notes/Markdown/tables/formulas with anti-overflow booktabs/tabularx tables, amsmath/siunitx math, container-safe CJK preambles, and cross-ref/bib hygiene) and Mode B (existing single-file or multi-file .tex repair and compilation). Automatically discovers the master .tex file from --project-root (--tex optional), probes TeX/CJK fonts with % !TEX program precedence, runs journal-template-tolerant recursive static pre-flight checks (IEEEtran/ACM/Springer/RevTeX/ctexart), compiles in an isolated temp workspace with SHA-256 .aux/.bbl/.toc convergence, extracts root_cause vs cascade .log errors plus automatic suggested_cjk_font_replacement & auto_fix_hints, renders PNG previews via pdftoppm, and validates /app/output/result.json via verify_contract.py. Activate for LaTeX authoring, reformatting, debugging, compilation, or Harbor Writing-13 cases."
+description: "Dual-mode academic LaTeX authoring and repair (写作13): from-scratch publication-grade writing or existing-project debugging; optional --tex with automatic master discovery, journal-tolerant static audit, isolated multi-pass SHA-256 convergence, root-cause log diagnostics, CJK font hints, PNG previews, and V5 non-multimodal PDF bbox/font-size/missing-glyph/font-embedding audit. Activate for LaTeX writing, template migration, compilation, layout verification, or Harbor Writing-13."
 ---
 
-# Writing-13: LaTeX 出版级写作、自动诊断与可复现编译 (`writing-latex-compiler` V4)
+# Writing-13｜LaTeX 写作与可复现编译 (`writing-latex-compiler` V5)
 
-## 1. 适用范围与双模式定位 / Dual-Mode Scope
+## 1. 路由与不可违背规则
 
-- **何时触发 (Activate when)**：用户或 Harbor 案例要求：
-  - **Mode A（从零写作 / 格式化迁移）**：基于研究笔记、Markdown、数据表、公式或目标期刊模板（`article`、`IEEEtran`、`acmart`、`llncs`、`revtex4-2`、`ctexart`），编写或重构单文件/多文件出版级 LaTeX 稿件与 `.bib` 并编译出干净 PDF。
-  - **Mode B（排错修复 / 工程编译）**：修复已有单文件或子目录多文件 `.tex` 工程的编译报错、宏包冲突、缺字体、宽表溢出、未定义引用并完成多遍收敛编译与视觉巡检。
-- **何时不触发 (Do NOT activate when)**：仅需纯 Markdown/纯文本文字润色且不涉及 LaTeX 源码或 PDF 编译的任务。
+| 模式 | 适用输入 | 目标 |
+|---|---|---|
+| Mode A：从零写作/迁移 | 笔记、Markdown、表格、公式、目标模板 | 生成可编辑 `.tex`/`.bib`，再静态审计、编译和 PDF 审计 |
+| Mode B：已有工程排错 | 单文件或多文件 `.tex` 工程 | 保留模板与事实，修根因并完成多遍收敛与布局核验 |
 
-### 四大核心工程支柱 / Four Evaluation Pillars
-1. **写得规范（Publication-Grade Authoring Playbook）**：无论单文件还是多文件，首版源码即满足抗溢出三线表、规范数学排版、容器安全中文导言区与交叉引用卫生，避免“先写崩再反复救火”。
-2. **编译得通（Auto-Master Discovery, Container Resilience & SHA-256 Convergence）**：
-   - `probe`、`static-audit`、`build` 的 `--tex` 均为**可选参数**；只需指定 `--project-root`，脚本即自动发现含 `\documentclass` + `\begin{document}` 的主文件（优先 `main.tex`/`paper.tex`/`manuscript.tex`，自动排除纯 `\input` 章节片段与 `subfiles` 子文件）。
-   - 容器缺中文字体时，`build` / `parse-log` 自动调用 `fc-list :lang=zh` 并在报告中直接返回 `suggested_cjk_font_replacement` 与 `auto_fix_hints[]`。
-   - 在隔离临时目录执行安全编译（不污染 `/input`），通过 `.aux`/`.bbl`/`.toc`/`.out` 的 **SHA-256 哈希稳定** + `.log` rerun 信号实现真正多遍收敛；即使存在告警或 Overfull，仍完整复制 `.pdf`、`.log` 并渲染 PNG 预览，同时报告 `max_overfull_pt` 与精确溢出源码行号（`overfull_locations`）。
-3. **改得准（Journal-Template-Tolerant Static Audit & Root-Cause Isolation）**：
-   - 严格区分阻塞性 `error`（环境失配、`cleveref` 早于 `hyperref`、`xeCJK`/`ctex` 混用 `inputenc`、缺失 `\includegraphics`、`tabular` 列数溢出、数学定界符失衡、重复 `\label`）与非阻塞 `warning`（样式建议、模板内置包选项提示），兼容 `IEEEtran`、`acmart`、`llncs`、`revtex4-2`、`ctexart`、自定义 `\newcolumntype` 及内联 `\bibitem`，零误报阻断。
-   - `.log` 解析分离 `root_cause_errors[]` 与 `cascade_errors[]`，并过滤无害 BibLaTeX 噪音。
-4. **交得可复现（Editable Source + Visual PNG Check + Contract Gate）**：
-   - 交付干净可编辑 `.tex`/`.bib`、收敛 `.pdf`、`.log`、逐页 PNG 预览图，并在 `/app/output/result.json` 中记录完整构建溯源后通过 `verify_contract.py` 校验。
+- 先读 `/input/case.json`、`task.md` 和全部真实材料；严格保持 `case_id` 与 `output_contract`，不得补造科学事实、编译状态或评测结果。
+- 在 `/app/work/project/` 编辑副本，不污染 `/input/`；尽早写出可编辑源码与诚实 `result.json` 检查点。
+- `probe`、`static-audit`、`build` 的 `--tex` 均可省略；用 `--project-root` 自动发现含 `\documentclass` 与 `\begin{document}` 的主文件。
+- 写作细则、期刊模板兼容和日志配方见 `references/latex_diagnostics_and_recipes.md`；现场核查见 `references/field_checklist.md`。
+- **两级严重度**：客观语法/环境/资源硬错才为 `error`、rc=1；布局启发式、缺字风险、未嵌入字体与样式建议均为 `ADVISORY_WARN`/`warning`，默认 rc=0。
+- 缺 TeX、`fitz`、Poppler 或字体工具时诚实降级并写入 `uncertainty`；绝不声称未执行的检查已通过。
 
----
+## 2. 写作与修复的最小质量标准
 
-## 2. 出版级 LaTeX 写作手册 / Publication-Grade Authoring Playbook (Mode A & B)
+1. 表格优先 `booktabs` + `tabularx{\linewidth}{...}`；必要时报表内 `\small`、缩短表头或安全缩放，不用竖线掩盖列宽问题。
+2. 数学用 `amsmath` 的 `align`/`split`/`cases`，单位用 `siunitx` 或正体；避免 `eqnarray`、裸 `$$` 与不断行的长公式。
+3. 中文优先容器可用 `ctexart`/`xeCJK`；字体必须来自 `probe` 实测，XeLaTeX/LuaLaTeX 不混用 `inputenc`。
+4. `\label` 紧跟 `\caption` 之后；`cleveref` 在 `hyperref` 后；引用键与 `.bib`/`\bibitem` 精确匹配。
+5. 修复时先处理 `root_cause_errors[]`，不要追逐 `cascade_errors[]`；每轮保留变更记录并复核数值、符号和来源。
 
-> 详细代码配方与期刊适配要点见 `references/latex_diagnostics_and_recipes.md`。
+## 3. 端到端 SOP（64 请求 / 900 秒）
 
-1. **抗溢出三线表（Anti-Overflow Tables）**：
-   - 始终使用 `booktabs`（`\toprule` / `\midrule` / `\bottomrule`，禁竖线 `|`）。
-   - 多列表格优先使用 `tabularx{\linewidth}{l X c}`；宽数据表外包 `\resizebox{\linewidth}{!}{...}` 或局部 `\small\setlength{\tabcolsep}{4pt}`，杜绝 `Overfull \hbox > 5pt`。
-2. **规范数学与物理量（Clean Math & Units）**：
-   - 多行公式使用 `amsmath` 的 `align` / `split` / `cases`（禁用过时的 `eqnarray` 与 `$$...$$`）；行内长公式适时断行。
-   - 物理量与单位优先使用 `siunitx`（`\SI{6}{s}` / `\qty{6000}{ms}`）或正体 `\mathrm{...}`（如 `6\,\mathrm{s}`、`\mathrm{max}`），绝不把多字母英文单词或单位直接裸写在数学斜体中。
-3. **容器安全中英双语导言区（Safe Chinese / Bilingual Preamble）**：
-   - 先运行 `probe` 查看 `cjk_fonts.samples`。中文稿优先使用 `\documentclass[UTF8]{ctexart}`（默认适配 TeX Live 内置 Fandol 字体），或使用 `xeCJK` + `\setCJKmainfont{<probe确认已安装字体>}`（如 `Noto Serif CJK SC`、`FandolSong`）。
-   - **XeLaTeX / LuaLaTeX 下严禁加载 `inputenc`**（亦应避免 `fontenc`）；顶部可写 `% !TEX program = xelatex` 锁定引擎。
-4. **交叉引用与参考文献卫生（Cross-Ref & Bib Hygiene）**：
-   - `\label{tab:...}` / `\label{fig:...}` 必须紧跟在 `\caption{...}` **之后**（绝不能放在 `\caption` 之前）。
-   - 宏包顺序：`amsmath`/`graphicx`/`booktabs`/`tabularx`/`float`/`natbib`/`biblatex` -> `hyperref` -> `cleveref`（`cleveref` 必须晚于 `hyperref`）。
-   - 每条 `\cite{key}` 必须与 `.bib` 条目或 `\bibitem{key}` 精确大小写匹配。
+### Step 1：环境、字体与主文件探测
 
----
+Mode A 起草前可无工程运行 `probe --out ...`；工程就绪后：
 
-## 3. Harbor 契约优先工作流 / Contract-First Runtime Rules
-
-1. **先读真实契约与输入**：读取 `/input/case.json`、`task.md`（或 `/input/task.md`）及 `/input/` 全部材料，确认是 **Mode A（新建/转换）** 还是 **Mode B（修复/编译）**，以及 `output_contract` 要求的交付文件名与字段。
-2. **读现场核对卡与配方表**：阅读 `references/field_checklist.md` 与 `references/latex_diagnostics_and_recipes.md`。
-3. **工作区与交付路径**：
-   - 统一在 `/app/work/project/` 中搭建或复制工程副本（保留 `/input/` 只读不被污染）。
-   - 最终产物按 `output_contract` 写入 `/app/output/`：可编辑 `.tex`/`.bib` 源码、`<main>.pdf`、`<main>.log`、视觉预览 `/app/output/previews/page-*.png` 以及 `/app/output/result.json`（含精确 `case_id`、全部 `output_contract` 字段、诚实 `status`、`sources`、`uncertainty`、`change_records`、`build_provenance`）。
-4. **预算纪律（64 次模型请求 / 900 秒 / 16,384 tokens）**：
-   - **Mode A**：先运行 `probe` 查容器工具与中文字体 -> 按 Playbook 一次写出干净 `/app/work/project/main.tex`（或题目指定文件名）-> `static-audit` -> `build` -> 视觉与语义核对 -> `verify_contract.py`。
-   - **Mode B**：先复制 `/input/` 至 `/app/work/project/` -> `probe` + `static-audit`（均无需硬编码主文件名）-> 单轮消除静态错误 -> `build` -> 按 `root_cause_errors` / `auto_fix_hints` 精准修复 -> `verify_contract.py`。
-
----
-
-## 4. 端到端执行 SOP / End-to-End Execution Pipeline
-
-> 以下所有命令与 `scripts/latex_build_and_audit.py` 及 `scripts/verify_contract.py` 的真实 CLI 参数 100% 一致；`--tex` 均可省略，由 `--project-root` 自动发现主 `.tex` 文件（单文件场景亦可直接传 `--tex /app/work/project/main.tex`）。
-
-### Step 1: 探测编译环境、中文字体与自动主文件发现 (`probe`)
 ```bash
-# Mode A 起草前可先仅探测容器工具与中文字体（无需已有 .tex）：
-python3 /skills/weekly-skill/scripts/latex_build_and_audit.py probe \
-  --out /app/work/probe.json
-
-# 工程就绪后（单文件或子目录多文件均可），自动发现主 .tex 并推荐引擎与 bib 后端：
-python3 /skills/weekly-skill/scripts/latex_build_and_audit.py probe \
+python3 -B /skills/weekly-skill/scripts/latex_build_and_audit.py probe \
   --project-root /app/work/project \
   --out /app/work/probe.json
 ```
-核查 `discovered_main_tex`、`cjk_fonts.samples`、`recommended_engine`、`recommended_bib` 与 `included_files`。
 
-### Step 2: 跨文件静态预检 (`static-audit`)
+核查 `discovered_main_tex`、`recommended_engine`、`recommended_bib`、`cjk_fonts.samples`、`included_files` 和 PDF 工具可用性。
+
+### Step 2：递归静态预检
+
 ```bash
-python3 /skills/weekly-skill/scripts/latex_build_and_audit.py static-audit \
+python3 -B /skills/weekly-skill/scripts/latex_build_and_audit.py static-audit \
   --project-root /app/work/project \
   --out /app/work/static_audit.json
 ```
-优先一次性修复全部 `severity: "error"` 项（环境失配、`cleveref`/`hyperref` 顺序、`xeCJK`+`inputenc` 冲突、缺失图片、`tabular` 列溢出、数学定界符失衡、重复 `\label`），同时审视 `warnings[]` 中的引用与样式提示。
 
-### Step 3: 隔离多遍 SHA-256 收敛编译、字体修复提示与 PNG 渲染 (`build`)
+一次修复全部客观 `error`（环境失配、宏包冲突、缺文件/图、重复标签、列数溢出、数学定界符失配）；引用与样式提示保持非阻塞。
+
+### Step 3：隔离多遍收敛编译 + 自动 PDF 审计
+
 ```bash
-python3 /skills/weekly-skill/scripts/latex_build_and_audit.py build \
+python3 -B /skills/weekly-skill/scripts/latex_build_and_audit.py build \
   --project-root /app/work/project \
   --out-dir /app/output \
   --preview-dir /app/output/previews \
-  --engine auto \
-  --bib auto \
-  --max-passes 6 \
-  --timeout 180 \
-  --pass-timeout 90 \
+  --engine auto --bib auto \
+  --max-passes 6 --timeout 180 --pass-timeout 90 \
   --report /app/work/build_report.json
 ```
-核查 `build_report.json`：
-- 若失败，先看 `diagnostics.root_cause_errors[]`（忽略下游 `cascade_errors[]`）与 `auto_fix_hints[]`。
-- 若出现 `suggested_cjk_font_replacement`，按其中 `latex_snippet` 替换为容器已安装中文字体后重新 `build`。
-- 若 `pdf_created: true` 且 `max_overfull_pt > 5.0`，按 `overfull_locations[]` 定位精确源码行，改用 `tabularx` / `\resizebox` / `align` 消除溢出。
 
-### Step 4: 独立 `.log`/`.blg` 根因解析（按需 `parse-log`）
+- 以 `.aux`/`.bbl`/`.toc`/`.out` SHA-256 稳定且无 rerun 信号判定收敛；不能用一次 rc=0 代替收敛。
+- PDF 生成后自动执行几何/字体审计并写 `/app/output/pdf_layout_audit.json`，同时嵌入 `build_report.pdf_layout_audit`。
+- 若失败，先看 `root_cause_errors[]`、`auto_fix_hints[]` 和 `suggested_cjk_font_replacement`；不得伪造 PDF 或收敛状态。
+
+### Step 4：独立 PDF 与日志复核
+
 ```bash
-python3 /skills/weekly-skill/scripts/latex_build_and_audit.py parse-log \
+python3 -B /skills/weekly-skill/scripts/latex_build_and_audit.py pdf-audit \
+  --pdf /app/output/main.pdf \
+  --out /app/work/pdf_layout_audit.json
+
+python3 -B /skills/weekly-skill/scripts/latex_build_and_audit.py parse-log \
   --log /app/output/main.log \
   --out /app/work/log_diag.json
 ```
 
-### Step 5: 视觉巡检、语义复核与契约验收 (`verify_contract.py`)
-1. 检查渲染图 `/app/output/previews/page-*.png` 与 `references/field_checklist.md`：确认无宽表裁切、无中文缺字、无 `[?]`/`??`、公式数值与原始底稿完全一致。
-2. 将最终可编辑 `.tex`/`.bib` 同步至 `/app/output/`，并生成诚实的 `/app/output/result.json`。
-3. 执行递归契约校验（最终交付前必须通过）：
+`pdf-audit` 检查逐页文本 bbox 溢出、极端字号、PUA/CID/U+FFFD 缺字风险及 `pdffonts` 未嵌入字体。缺 `fitz` 时回退 `pdftotext -bbox-layout`（无字号指标）；缺 `pdffonts` 时字体嵌入项标 `unavailable`。
+
+### Step 5：视觉/语义复核与契约终检
+
+1. 对照 `pdf_layout_audit`、Overfull 位置和 PNG 检查裁切、缺字、图题与引用；几何候选不是自动改稿依据。
+2. 核对公式、表格数值与原始底稿；交付可编辑 `.tex`/`.bib`、PDF、日志、审计 JSON 和可用时的 PNG。
+3. `result.json` 写入真实 `status`、`sources`、`uncertainty`、`change_records`、`build_provenance`；启发式警告不必清零。
+
 ```bash
-python3 /skills/weekly-skill/scripts/verify_contract.py \
-  /input/case.json \
-  /app/output/result.json
+python3 -B /skills/weekly-skill/scripts/verify_contract.py \
+  /input/case.json /app/output/result.json
 ```
 
----
+## 4. 异常与资源
 
-## 5. 异常与降级处理 / Edge-Case Handling
-
-- **容器缺少 TeX 编译器或特定 `.cls`/`.sty`**：`build` 返回 `status: "compiler_unavailable"` 或在 `auto_fix_hints[]` 标明缺失文件。绝不伪造编译通过；若允许回退标准模板（如 `article`/`ctexart`）则按提示替换并在 `change_records` 披露，否则如实标记 `status: "partial"` 或 `"unverifiable"` 并交付已通过 `static-audit` 的干净可编辑源码。
-- **XeLaTeX 缺少中文字体**：直接采纳 `suggested_cjk_font_replacement.latex_snippet`（或 `\documentclass[fontset=fandol]{ctexart}`），并在 `change_records` 记录字体替换。
-- **缺少 `pdftoppm`**：`build_report.json` 记录 `preview_status: "pdftoppm_unavailable"`，如实写入 `uncertainty`。
-
----
-
-## 6. 随附资源 / Bundled Resources
-
-- `scripts/latex_build_and_audit.py`：零依赖 Python 3 工程脚本（自动主文件发现 + `probe` / `static-audit` / `parse-log` / `build` / `--self-test`）。
-- `scripts/verify_contract.py`：零依赖递归 Harbor `output_contract` 与 `case_id` 校验器（`--self-test`）。
-- `references/field_checklist.md`：边界现场核对卡（双模式写作/排错、容器字体、aux 收敛与视觉语义巡检）。
-- `references/latex_diagnostics_and_recipes.md`：出版级写作代码配方（抗溢出表、数学、中英导言区、引用卫生）与根因/级联日志对照表。
-- `examples/minimal_example.md`：双模式合成最小调用示例（**示例 — 非正式评测答案**）。
-- `README.md`：架构说明、依赖与自检指南。
+- `compiler_unavailable`、超时、缺 `.cls`/`.sty`、无可读 PDF 是真实失败或部分完成；按证据标 `partial`/`unverifiable`，不阻塞已可交付的诚实源码。
+- 无 `pdftoppm` 时 `preview_status: "pdftoppm_unavailable"`；无 PDF 后端时 `pdf_layout_audit.status: "partial"`，这些能力缺口不制造布局通过结论。
+- `scripts/latex_build_and_audit.py`：`probe`/`static-audit`/`build`/`parse-log`/`pdf-audit`/`--self-test`，仅标准库，外部工具均可选。
+- `scripts/verify_contract.py`：递归契约校验与 `--self-test`。
+- `references/`、`README.md`、`examples/minimal_example.md`：细节配方、核对卡、依赖/限制和一致的最小合成示例。

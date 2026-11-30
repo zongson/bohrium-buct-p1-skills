@@ -1,4 +1,4 @@
-# Six-Pillar Rubric, 4 Deliverable Table Templates & Failure-Mode Reference Catalog (`writing-methods-experiments` V4)
+# Six-Pillar Rubric, 4 Deliverable Table Templates & Failure-Mode Reference Catalog (`writing-methods-experiments` V5)
 
 ## 1. Six Mandatory Reproducibility Pillars (Aligned with `audit`)
 
@@ -53,14 +53,16 @@
 
 ---
 
-## 3. Failure-Mode Before/After Reference Catalog (Baseline vs. Skill V4)
+## 3. Failure-Mode Before/After Reference Catalog (Baseline vs. Skill V5)
 
-| # | Failure Mode | Baseline Draft (Before — Flawed) | Skill V4 Output (After — Auditable & Grounded) | Automated Catch Mechanism |
+| # | Failure Mode | Baseline Draft (Before — Flawed) | Skill V5 Output (After — Auditable & Grounded) | Automated Catch Mechanism |
 |---|---|---|---|---|
 | 1 | **Planned/Observed Drift Hidden** | *"We train with learning rate `1e-4` per `config.yaml`."* (Silently ignores `lr=3e-4` in `logs/run_01.log:1`.) | Reports observed `lr=3e-4` (`logs/run_01.log:1`), explicitly discloses drift from planned `1e-4` (`config.yaml:3`) in Table B, and opens blocking `Q1` in `author_clarification_questions[]`. | `extract`: `origin_stage` separation -> `planned_vs_observed_drift` |
 | 2 | **False Conflict on SI Equivalence** | Naive diff flags `timeout: 6 s` vs `timeout=6000 ms` as a contradiction, causing unnecessary edits or confusion. | Exact `fractions.Fraction` normalizes both to `6 s` (`equivalent_units_no_conflict`), unifies prose to `6 s` while noting logged `6000 ms` with zero false alarms. | `extract` & `audit`: exact `Fraction` SI equivalence |
 | 3 | **Prose-vs-Table Self-Contradiction** | Table lists `batch_size = 64`, while Section 3.2 prose accidentally says *"using a batch size of 128"*. | Bidirectional parser catches `table_vs_prose_conflicts[]` on `batch_size` (`table=['64']` vs `prose='128'`, anchored to `facts=['64']`) and repairs prose to `64`. | `audit`: `table_vs_prose_conflicts[]` |
 | 4 | **Test-Set Data Leakage** | *"Hyperparameters and early stopping were tuned on the test set; normalization was computed on the full dataset before splitting."* | Flags `test_set_tuning_leakage` & `presplit_preprocessing_leakage` in `leakage_warnings[]`; restructures Step 1–3 pipeline to enforce train-only fitting and held-out test isolation (or discloses protocol violation honestly if present in source code). | `audit`: `leakage_warnings[]` |
+| 5 | **V5 Exact Decimal/Percent & IEC Aliases** | Naive string comparison treats planned `dropout=0.125` / observed `dropout=12.5%` or `1 GiB` / `1024 MiB` as drift. | Exact rational equivalence components merge only genuinely equal values; true third-value drift remains a conflict. | `extract`: `equivalent_units_no_conflict[]` + adversarial self-test |
+| 6 | **V5 Leakage Word Order & Polarity** | Misses *“The test set was used to select the best checkpoint”*, or falsely flags *“Hyperparameters were not tuned on the test set”*. | Detects passive reverse-order selection/tuning while suppressing explicit negated prevention statements; semantic review still decides unusual phrasing. | `audit`: `leakage_warnings[]` + adversarial self-test |
 
 ---
 

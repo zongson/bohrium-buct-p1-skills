@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Zero-dependency V4 Dual-Entry Citation Manager & Auto-Router (Writing-04).
+"""Zero-dependency V5 Dual-Entry Citation Manager & Auto-Router (Writing-04).
+
+V5 retains the V4 inspect -> direct-Markdown/external-library workflow. It adds reference-link and LaTeX
+comment/verbatim masking, DOI/part anti-merge conflicts, non-blocking uncited/similarity warnings, and
+claim-location/attachment review. No mandatory intermediate JSON format is introduced beyond existing artifacts.
 
 Auto-Router & Claim Ledger:
   - inspect      : 1-command auto-router scanning /input (recursively 2 levels), classifying files,
@@ -30,6 +34,7 @@ import argparse
 import json
 import re
 import tempfile
+from contextlib import contextmanager
 from difflib import SequenceMatcher
 from pathlib import Path
 from typing import Any
@@ -44,12 +49,18 @@ FENCED_CODE_RE = re.compile(
     r"(?m)^[ \t]{0,3}(`{3,}|~{3,})[^\n]*\n[\s\S]*?(?:^[ \t]{0,3}\1[ \t]*(?:\n|$)|\Z)"
 )
 HTML_COMMENT_RE = re.compile(r"<!--[\s\S]*?-->")
+LATEX_VERBATIM_ENV_RE = re.compile(
+    r"\\begin\{(verbatim\*?|Verbatim|lstlisting|minted)\}(?:\[[^\n]*\])?(?:\{[^\n]*\})?[\s\S]*?\\end\{\1\}"
+)
+LATEX_VERB_RE = re.compile(r"\\verb\*?([^A-Za-z0-9\s])[\s\S]*?\1")
+LATEX_COMMENT_RE = re.compile(r"(?m)(?<!\\)%[^\r\n]*")
 DISPLAY_MATH_DOLLAR_RE = re.compile(r"\$\$[\s\S]*?\$\$")
 DISPLAY_MATH_BRACKET_RE = re.compile(r"\\\[[\s\S]*?\\\]")
 INLINE_CODE_RE = re.compile(r"(`+)(?:(?!\1).)+?\1", re.DOTALL)
 INLINE_MATH_DOLLAR_RE = re.compile(r"(?<!\\)\$(?!\$)(?!\s)(?:\\.|[^$\n])+?(?<!\s)(?<!\\)\$")
 INLINE_MATH_PAREN_RE = re.compile(r"\\\([\s\S]*?\\\)")
 MD_LINK_DEF_RE = re.compile(r"(?m)^[ \t]{0,3}\[[^\]]+\]:[ \t]*\S+.*$")
+MD_REFERENCE_LINK_RE = re.compile(r"!?\[[^\]\n]+\]\[[^\]\n]*\]")
 MD_INLINE_LINK_RE = re.compile(r"!?\[[^\]]*\]\([^)\n]*\)")
 
 # Markdown numeric citation pattern: [1], [1, 2], [1-3], [1, 3-5], [1–3]
@@ -87,11 +98,8 @@ VALID_CLAIM_VERDICTS = ("supported", "partially_supported", "mismatched", "citat
 # Strict Non-Citation Masking
 # ---------------------------------------------------------------------------
 
-def mask_non_citation_regions(text: str) -> tuple[str, list[tuple[str, str]], dict[str, int]]:
-    """Mask fenced code, HTML comments, math, inline code, and Markdown links/defs.
-
-    Returns (masked_text, tokens_list, summary_counts).
-    """
+def mask_non_citation_regions(text: str, latex_mode: bool = False) -> tuple[str, list[tuple[str, str]], dict[str, int]]:
+    """Mask code, comments, math and links; LaTeX-only constructs are opt-in to protect Markdown prose."""
     tokens: list[tuple[str, str]] = []
     counts = {
         "fenced_code": 0,
@@ -100,7 +108,10 @@ def mask_non_citation_regions(text: str) -> tuple[str, list[tuple[str, str]], di
         "inline_code": 0,
         "inline_math": 0,
         "md_link_def": 0,
+        "md_reference_link": 0,
         "md_inline_link": 0,
+        "latex_verbatim": 0,
+        "latex_comment": 0,
     }
 
     def _mask(pattern: re.Pattern[str], label: str, s: str) -> str:
@@ -114,6 +125,10 @@ def mask_non_citation_regions(text: str) -> tuple[str, list[tuple[str, str]], di
 
     masked = text
     masked = _mask(FENCED_CODE_RE, "fenced_code", masked)
+    if latex_mode:
+        masked = _mask(LATEX_VERBATIM_ENV_RE, "latex_verbatim", masked)
+        masked = _mask(LATEX_VERB_RE, "latex_verbatim", masked)
+        masked = _mask(LATEX_COMMENT_RE, "latex_comment", masked)
     masked = _mask(HTML_COMMENT_RE, "html_comment", masked)
     masked = _mask(DISPLAY_MATH_DOLLAR_RE, "display_math", masked)
     masked = _mask(DISPLAY_MATH_BRACKET_RE, "display_math", masked)
@@ -121,6 +136,7 @@ def mask_non_citation_regions(text: str) -> tuple[str, list[tuple[str, str]], di
     masked = _mask(INLINE_MATH_DOLLAR_RE, "inline_math", masked)
     masked = _mask(INLINE_MATH_PAREN_RE, "inline_math", masked)
     masked = _mask(MD_LINK_DEF_RE, "md_link_def", masked)
+    masked = _mask(MD_REFERENCE_LINK_RE, "md_reference_link", masked)
     masked = _mask(MD_INLINE_LINK_RE, "md_inline_link", masked)
     return masked, tokens, counts
 
@@ -284,11 +300,11 @@ def _analyze_manuscript_text(text: str, is_tex: bool = False) -> dict[str, Any]:
         body = re.sub(r"\\begin\{verbatim\}[\s\S]*?\\end\{verbatim\}", " ", body)
         has_refs_sec = bool(re.search(r"\\(?:bibliography|begin\{thebibliography\}|printbibliography)", body))
         ref_count = len(re.findall(r"\\bibitem(?:\[[^\]]*\])?\{[^}]+\}", body))
-        masked_body = body
+        masked_body, _, mask_counts = mask_non_citation_regions(body, latex_mode=True)
         ref_nums_set: set[int] = set()
     else:
         body, heading, _, refs, _ = split_markdown_references(text)
-        masked_body, _, _ = mask_non_citation_regions(body)
+        masked_body, _, mask_counts = mask_non_citation_regions(body)
         has_refs_sec = bool(heading or refs)
         ref_count = len(refs)
         ref_nums_set = {r["number"] for r in refs}
@@ -318,6 +334,7 @@ def _analyze_manuscript_text(text: str, is_tex: bool = False) -> dict[str, Any]:
         "primary_citation_style": detected_styles[0] if detected_styles else "none_detected",
         "has_references_section": has_refs_sec,
         "trailing_reference_count": ref_count,
+        "masked_regions_summary": mask_counts,
     }
 
 
@@ -333,6 +350,7 @@ def inspect_input_dir(
     tex_manuscripts: list[dict[str, Any]] = []
     txt_manuscripts: list[dict[str, Any]] = []
     ext_libraries: list[dict[str, Any]] = []
+    claim_ledgers: list[str] = []
     case_file: str | None = None
     task_file: str | None = None
 
@@ -363,6 +381,8 @@ def inspect_input_dir(
             info["file_type"] = ftype
             if ftype == "json_library":
                 ext_libraries.append(info)
+            elif ftype == "claims_file":
+                claim_ledgers.append(full)
         elif suf == ".tex":
             info["file_type"] = "latex_manuscript"
             txt = p.read_text(encoding="utf-8-sig", errors="replace")
@@ -459,6 +479,19 @@ def inspect_input_dir(
 
     commands.append(f"python3 {contract_script} {case_arg} /app/output/result.json")
 
+    protected_counts: dict[str, int] = {}
+    for ms in all_manuscripts:
+        for key, value in (ms.get("masked_regions_summary") or {}).items():
+            protected_counts[key] = protected_counts.get(key, 0) + value
+    objective_errors: list[str] = []
+    advisory: list[str] = []
+    if not input_dir.exists() or not input_dir.is_dir():
+        objective_errors.append("INPUT_DIR_NOT_FOUND_OR_NOT_DIRECTORY")
+    if not all_manuscripts and not ext_libraries:
+        advisory.append("NO_SUPPORTED_MANUSCRIPT_OR_REFERENCE_LIBRARY_DETECTED")
+    if not claim_ledgers:
+        advisory.append("CLAIM_SUPPORT_LEDGER_REQUIRES_AGENT_REVIEW_OF_KEY_CLAIMS")
+
     return {
         "input_dir": input_dir.as_posix(),
         "scanned_file_count": len(classified),
@@ -472,6 +505,13 @@ def inspect_input_dir(
         "inline_style_counts": agg_styles,
         "has_references_section": any_refs_section,
         "files": classified,
+        "claim_ledger_files": claim_ledgers,
+        "preflight": {
+            "objective_errors": objective_errors,
+            "advisory_warnings": advisory,
+            "protected_region_counts": protected_counts,
+            "semantic_claim_review_required": True,
+        },
         "ready_to_run_commands": commands,
     }
 
@@ -667,27 +707,30 @@ def audit_markdown(text: str) -> dict[str, Any]:
 
     dup_entries = _detect_duplicate_ref_entries(refs)
 
-    issues: list[str] = []
+    hard_errors: list[str] = []
+    warnings: list[str] = []
     if not refs:
-        issues.append("NO_REFERENCES_SECTION_FOUND")
+        hard_errors.append("NO_REFERENCES_SECTION_FOUND")
     if dangling:
-        issues.append(f"DANGLING_CITATIONS: {dangling}")
+        hard_errors.append(f"DANGLING_CITATIONS: {dangling}")
     if uncited:
-        issues.append(f"UNCITED_REFERENCES: {uncited}")
+        warnings.append(f"UNCITED_REFERENCES: {uncited} (retained unless --drop-uncited is explicit)")
     if out_of_order:
-        issues.append(f"OUT_OF_ORDER_FIRST_APPEARANCE: {first_appearance}")
+        hard_errors.append(f"OUT_OF_ORDER_FIRST_APPEARANCE: {first_appearance}")
     if dup_ref_nums:
-        issues.append(f"DUPLICATE_REFERENCE_NUMBERS: {dup_ref_nums}")
+        hard_errors.append(f"DUPLICATE_REFERENCE_NUMBERS: {dup_ref_nums}")
     if gaps:
-        issues.append(f"NUMBERING_GAPS: {gaps}")
+        hard_errors.append(f"NUMBERING_GAPS: {gaps}")
     if dup_entries:
-        issues.append(f"DUPLICATE_REFERENCE_ENTRIES: {len(dup_entries)}")
+        warnings.append(f"DUPLICATE_REFERENCE_ENTRIES_REVIEW: {len(dup_entries)} (similarity/DOI candidates require confirmation)")
     if invalid_spans:
-        issues.append(f"INVALID_CITATION_SPANS: {invalid_spans}")
+        hard_errors.append(f"INVALID_CITATION_SPANS: {invalid_spans}")
 
-    passed = len(issues) == 0
+    passed = len(hard_errors) == 0
     return {
         "passed": passed,
+        "hard_errors": hard_errors,
+        "warnings": warnings,
         "references_heading_found": bool(heading),
         "reference_count": len(refs),
         "in_text_citation_occurrences": occurrences,
@@ -702,7 +745,7 @@ def audit_markdown(text: str) -> dict[str, Any]:
         "duplicate_reference_entries": dup_entries,
         "invalid_spans": invalid_spans,
         "masked_regions_summary": mask_counts,
-        "issues": issues,
+        "issues": hard_errors + warnings,
     }
 
 
@@ -808,8 +851,18 @@ def reorder_markdown(text: str, drop_uncited: bool = False) -> tuple[str, dict[s
         rebuilt = rewritten_body
 
     post_audit = audit_markdown(rebuilt)
+    hard_errors = list(post_audit.get("hard_errors") or [])
+    if dangling:
+        hard_errors.append(f"DANGLING_CITATIONS: {sorted(dangling)}")
+    if invalid_spans:
+        hard_errors.append(f"INVALID_CITATION_SPANS: {invalid_spans}")
+    if dup_ref_nums:
+        hard_errors.append(f"DUPLICATE_REFERENCE_NUMBERS: {sorted(set(dup_ref_nums))}")
+    warnings = list(post_audit.get("warnings") or [])
     report = {
-        "passed": len(dangling) == 0 and len(invalid_spans) == 0 and len(dup_ref_nums) == 0 and (drop_uncited or len(uncited_orig) == 0),
+        "passed": len(hard_errors) == 0,
+        "hard_errors": list(dict.fromkeys(hard_errors)),
+        "warnings": list(dict.fromkeys(warnings)),
         "old_to_new": {str(k): v for k, v in old_to_new.items()},
         "first_appearance_original": first_appearance,
         "dangling_citations": sorted(dangling),
@@ -1147,6 +1200,8 @@ def match_score(a: dict[str, Any], b: dict[str, Any]) -> tuple[float, str, bool]
     score = 0.55 * t_sim + 0.30 * a_sim + 0.10 * y_sim + 0.05 * v_sim
     if t_sim >= 0.95 and a_sim >= 0.70:
         score = max(score, 0.90)
+    if doi_a and doi_b and doi_a != doi_b and score >= 0.85:
+        return 0.0, f"conflicting_doi({doi_a}!={doi_b})", True
     return round(score, 4), f"weighted(title={t_sim:.2f},author={a_sim:.2f},year={y_sim:.1f},venue={v_sim:.1f})", False
 
 
@@ -1270,7 +1325,7 @@ def dedup_and_audit(entries: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 # ---------------------------------------------------------------------------
-# Formatters: GB/T 7714-2015, APA 7th, Clean BibTeX (Polished V4)
+# Formatters: GB/T 7714-2015, APA 7th, Clean BibTeX (V5)
 # ---------------------------------------------------------------------------
 
 def _split_name_parts(name: str) -> tuple[str, str]:
@@ -1314,7 +1369,7 @@ def format_gbt7714(entries: list[dict[str, Any]]) -> str:
     for idx, e in enumerate(entries, start=1):
         title = strip_latex(str(e.get("title", "Untitled"))).rstrip(".")
         raw_authors = e.get("authors") or []
-        is_cjk = bool(CJK_RE.search(title) or any(CJK_RE.search(str(a)) for a in raw_authors))
+        is_cjk = bool(CJK_RE.search(title) or (not title.strip() and any(CJK_RE.search(str(a)) for a in raw_authors)))
         auths = [fmt_gbt_author(str(a)) for a in raw_authors if str(a).strip()]
         if len(auths) > 3:
             a_str = ", ".join(auths[:3]) + (", 等" if is_cjk else ", et al")
@@ -1550,6 +1605,7 @@ def renumber_and_audit(
     style: str = "gbt7714",
     case_doc: dict[str, Any] | None = None,
     result_doc: dict[str, Any] | None = None,
+    latex_mode: bool = False,
 ) -> tuple[str, dict[str, Any]]:
     """Synchronize \\cite{...} and [@key] citations with strict non-citation masking."""
     entries = dedup_doc.get("entries") or []
@@ -1558,7 +1614,7 @@ def renumber_and_audit(
     by_key = {e["citekey"]: e for e in entries}
     ci_by_key = {e["citekey"].lower(): e["citekey"] for e in entries}
 
-    masked, tokens, mask_counts = mask_non_citation_regions(manuscript)
+    masked, tokens, mask_counts = mask_non_citation_regions(manuscript, latex_mode=latex_mode)
     order: list[str] = []
     dangling: list[str] = []
     change_records: list[dict[str, Any]] = []
@@ -1625,6 +1681,30 @@ def renumber_and_audit(
 # ---------------------------------------------------------------------------
 # Claim-to-Reference Support Ledger Audit (audit-claims)
 # ---------------------------------------------------------------------------
+
+def _normalized_claim_text(value: str) -> str:
+    """Typography-tolerant anchor comparison; citations are removed only for location matching."""
+    value = LATEX_CITE_RE.sub("", value)
+    value = PANDOC_CITE_RE.sub("", value)
+    value = MD_NUM_CITE_RE.sub("", value)
+    return " ".join(re.findall(r"[a-z0-9]+|[\u4e00-\u9fff]", value.lower()))
+
+
+def _claim_paragraph_and_sentence(manuscript: str, start: int, end: int) -> tuple[str, str]:
+    p_start = max(manuscript.rfind("\n\n", 0, start), manuscript.rfind("\r\n\r\n", 0, start))
+    p_start = 0 if p_start < 0 else p_start + 2
+    p_end = manuscript.find("\n\n", end)
+    if p_end < 0:
+        p_end = len(manuscript)
+    paragraph = manuscript[p_start:p_end]
+    local_start, local_end = start - p_start, end - p_start
+    s_start = max(paragraph.rfind(mark, 0, local_start) for mark in (".", "!", "?", "。", "！", "？"))
+    s_start = 0 if s_start < 0 else s_start + 1
+    ends = [paragraph.find(mark, local_end) for mark in (".", "!", "?", "。", "！", "？")]
+    ends = [x for x in ends if x >= 0]
+    s_end = min(ends) + 1 if ends else len(paragraph)
+    return paragraph, paragraph[s_start:s_end]
+
 
 def audit_claims(
     claims_doc: Any,
@@ -1745,20 +1825,22 @@ def audit_claims(
 
         resolved_list: list[str] = []
         missing_for_claim: list[str] = []
+        if ck_list and not has_ref_pool:
+            errors.append(f"NO_REFERENCE_POOL ({cid}): cited_keys cannot be verified without --refs or a numeric Markdown bibliography.")
         for token in ck_list:
             cleaned = token.strip().lstrip("@").strip("[]").strip()
             if not cleaned:
                 continue
             if cleaned.isdigit():
                 num_val = int(cleaned)
-                if has_ref_pool and num_val not in valid_nums and cleaned.lower() not in ci_key_map:
+                if not has_ref_pool or (num_val not in valid_nums and cleaned.lower() not in ci_key_map):
                     missing_for_claim.append(token)
                     nonexistent_citations.append({"claim_id": cid, "cited_key": token})
                 else:
                     resolved_list.append(f"[{num_val}]")
             else:
                 canon = alias_map.get(cleaned.lower()) or ci_key_map.get(cleaned.lower())
-                if has_ref_pool and not canon:
+                if not has_ref_pool or not canon:
                     missing_for_claim.append(token)
                     nonexistent_citations.append({"claim_id": cid, "cited_key": token})
                 else:
@@ -1772,12 +1854,47 @@ def audit_claims(
         if verdict == "citation_needed" and ck_list:
             warnings.append(f"CITATION_NEEDED_WITH_KEYS ({cid}): marked 'citation_needed' yet lists cited_keys={ck_list}.")
 
+        anchor_status = "not_checked"
+        citation_attachment = "not_checked"
+        if manuscript_text is not None and ctext:
+            exact_start = manuscript_text.find(ctext)
+            if exact_start >= 0:
+                anchor_status = "verified_exact"
+            elif _normalized_claim_text(ctext) and _normalized_claim_text(ctext) in _normalized_claim_text(manuscript_text):
+                anchor_status = "normalized_match"
+            else:
+                anchor_status = "not_found"
+                warnings.append(f"CLAIM_TEXT_NOT_FOUND_REVIEW ({cid}): confirm the ledger row maps to an actual manuscript sentence/clause.")
+
+            if ck_list and exact_start >= 0:
+                _, sentence = _claim_paragraph_and_sentence(manuscript_text, exact_start, exact_start + len(ctext))
+                listed_nums = {int(x.strip().lstrip("@").strip("[]")) for x in ck_list if x.strip().lstrip("@").strip("[]").isdigit()}
+                if listed_nums:
+                    found_nums: set[int] = set()
+                    for cite_match in MD_NUM_CITE_RE.finditer(sentence):
+                        found_nums.update(parse_citation_group(cite_match.group(1))[0])
+                    citation_attachment = "verified" if listed_nums <= found_nums else "review"
+                else:
+                    key_needles = [x.strip().lstrip("@").strip("[]") for x in ck_list]
+                    attached = all(
+                        re.search(r"@[A-Za-z0-9_:\-.]*" + re.escape(key) + r"\b", sentence)
+                        or re.search(r"\\cite[a-z]*\{[^}]*\b" + re.escape(key) + r"\b[^}]*\}", sentence)
+                        for key in key_needles
+                    )
+                    citation_attachment = "verified" if attached else "review"
+                if citation_attachment != "verified":
+                    warnings.append(f"CITATION_ATTACHMENT_REVIEW ({cid}): listed references were not all detected in the exact claim sentence; inspect placement manually.")
+            elif not ck_list:
+                citation_attachment = "not_applicable"
+
         entry_summary = {
             "claim_id": cid,
             "verdict": verdict,
             "cited_keys": ck_list,
             "resolved_keys": resolved_list,
             "evidence_basis": basis,
+            "anchor_status": anchor_status,
+            "citation_attachment": citation_attachment,
         }
         resolved_claims.append(entry_summary)
         if verdict == "mismatched":
@@ -1807,8 +1924,16 @@ def audit_claims(
 
 
 # ---------------------------------------------------------------------------
-# Adversarial Self-Test (V4)
+# Adversarial Self-Test (V5)
 # ---------------------------------------------------------------------------
+
+@contextmanager
+def _selftest_tempdir():
+    """Use a normal writable child directory; Python 3.14 Windows 0o700 temp ACLs can be sandbox-hostile."""
+    path = Path(tempfile.gettempdir()) / "citation_manager_v5_selftest"
+    path.mkdir(parents=True, exist_ok=True)
+    yield str(path)
+
 
 def run_self_test() -> int:
     # 1. Path A: Single-file Markdown audit-md + reorder-md with adversarial non-citations
@@ -1830,6 +1955,7 @@ echo "array[3] and [1, 2]"
 Inline code `arr[1]` and `matrix[3]` must stay untouched.
 <!-- HTML comment with fake cite [2] and [1, 3] -->
 See [1](https://doi.org/10.1109/CVPR.2016.90) for protocol details, and equation $x[2] + y[1] = z$ with display math:
+Reference-style links [protocol][1] and [1][protocol] are not citations.
 
 $$
 A[1] + B[2, 3] = C[4]
@@ -1855,6 +1981,7 @@ Figure 1: Scaling curve from prior benchmark [4, 2].
     assert a1["masked_regions_summary"]["inline_code"] == 2
     assert a1["masked_regions_summary"]["html_comment"] == 1
     assert a1["masked_regions_summary"]["md_inline_link"] == 1
+    assert a1["masked_regions_summary"]["md_reference_link"] == 2
     assert a1["masked_regions_summary"]["md_link_def"] == 1
     assert a1["masked_regions_summary"]["inline_math"] == 1
     assert a1["masked_regions_summary"]["display_math"] == 1
@@ -1869,11 +1996,15 @@ Figure 1: Scaling curve from prior benchmark [4, 2].
     assert "`arr[1]` and `matrix[3]`" in reordered
     assert "<!-- HTML comment with fake cite [2] and [1, 3] -->" in reordered
     assert "[1](https://doi.org/10.1109/CVPR.2016.90)" in reordered
+    assert "Reference-style links [protocol][1] and [1][protocol] are not citations." in reordered
     assert "$x[2] + y[1] = z$" in reordered
     assert "A[1] + B[2, 3] = C[4]" in reordered
     assert "[1]: https://arxiv.org/abs/1512.03385" in reordered
     assert "[1] Author C. Third ref." in reordered and "[2] Author A. First ref." in reordered
     assert r_rep["post_reorder_audit"]["passed"], f"Post-reorder audit must pass: {r_rep['post_reorder_audit']}"
+    keep_output, keep_report = reorder_markdown(adv_md, drop_uncited=False)
+    assert keep_report["passed"] and keep_report["uncited_references"] == [5]
+    assert keep_report["warnings"] and "[5] Author E. Uncited ref." in keep_output
 
     # Dangling, duplicate number, gap, duplicate entry test
     broken_md = "Text [1] and [99].\n\n## 参考文献\n\n[1] Smith J. Same Paper. DOI: 10.1000/abc.\n[1] Duplicate num.\n[3] Smith J. Same Paper. DOI: 10.1000/abc.\n"
@@ -1942,6 +2073,11 @@ Figure 1: Scaling curve from prior benchmark [4, 2].
     assert len(dd["merge_decisions"]) == 1 and dd["merge_decisions"][0]["kept"] == "he2016"
     assert dd["merge_decisions"][0]["retained_arxiv_id"] == "1512.03385"
     assert any(nm["decision"] == "do_not_merge" and "distinct_part" in nm["basis"] for nm in dd["non_merge_near_matches"])
+    doi_conflict_a = dict(parsed[2], doi="10.1000/part-one")
+    doi_conflict_b = dict(parsed[2], citekey="wang2022_p1_alt", doi="10.1000/part-one-alt")
+    conflict_rep = dedup_and_audit([doi_conflict_a, doi_conflict_b])
+    assert len(conflict_rep["entries"]) == 2
+    assert any("conflicting_doi" in nm["basis"] for nm in conflict_rep["non_merge_near_matches"])
     assert dd["static_error_count"] == 0, f"Valid CJK/online entries should not trigger ERROR: {dd['static_issues']}"
 
     # GB/T 7714-2015 edge-case assertions
@@ -1949,6 +2085,8 @@ Figure 1: Scaling curve from prior benchmark [4, 2].
     assert "HE K, ZHANG X, REN S, et al." in gbt, f"GB/T EN authors failed:\n{gbt}"
     assert "张三, 李四, 王五, 等. 基于图神经网络的催化反应预测方法[J]. 化学学报, 2023, 81(4): 310-322." in gbt, f"GB/T CJK vol(iss):pgs failed:\n{gbt}"
     assert "SMITH J A, PICARD J L. Thermochemical Reference Database for DFT Benchmarks[EB/OL]. (2024)[2026-03-15]. https://data.nist.gov/thermo." in gbt, f"GB/T EB/OL failed:\n{gbt}"
+    mixed_lang = [{"citekey": "mixed", "entry_type": "article", "title": "Catalytic Interface Benchmarks", "authors": ["Zhang, Wei", "Li, Ming", "Smith, John", "Wang, Lei"], "journal": "Chem", "year": "2024"}]
+    assert ", et al." in format_gbt7714(mixed_lang) and ", 等" not in format_gbt7714(mixed_lang)
 
     # APA 7th edge-case assertions (sentence-case, {CO$_2$}, hyphenated J.-L., https://doi.org/, *Journal*, >20 authors)
     apa = format_entries(dd["entries"], "apa7")
@@ -1971,6 +2109,13 @@ Figure 1: Scaling curve from prior benchmark [4, 2].
     assert "`\\cite{fake}`" in upd, "Masked inline code was corrupted!"
     assert rep["ordered_keys"] == ["he2016", "wang2022_p1", "wang2022_p2", "zhang2023cn"]
 
+    tex_masked = r"Real \cite{he2016}. % fake \cite{ghost}" + "\n" + r"\begin{verbatim} \cite{ghost2} \end{verbatim}" + "\n" + r"\verb|\cite{ghost3}|"
+    tex_upd, tex_rep = renumber_and_audit(tex_masked, dd, latex_mode=True)
+    assert tex_rep["passed"] and tex_rep["ordered_keys"] == ["he2016"]
+    assert tex_rep["masked_regions_summary"]["latex_comment"] == 1
+    assert tex_rep["masked_regions_summary"]["latex_verbatim"] == 2
+    assert r"% fake \cite{ghost}" in tex_upd and r"\verb|\cite{ghost3}|" in tex_upd
+
     # Bad DOI + bad year + duplicate key static audit
     bad_bib = "@article{dup1, author={A}, title={T}, year={9999}, doi={not-a-doi}}\n@article{DUP1, author={}, title={}, year={2020}}"
     dd_bad = dedup_and_audit(parse_bibtex(bad_bib))
@@ -1978,11 +2123,11 @@ Figure 1: Scaling curve from prior benchmark [4, 2].
     assert {"BAD_DOI_FORMAT", "BAD_YEAR", "DUPLICATE_KEY", "MISSING_REQUIRED_FIELDS"}.issubset(codes)
 
     # 3. NEW V4: inspect --input-dir Auto-Router tests (all 4 workflows + 2-level nested scan)
-    with tempfile.TemporaryDirectory() as td:
+    with _selftest_tempdir() as td:
         root = Path(td)
         # 3a. path_a_md
         d_a = root / "case_a"
-        d_a.mkdir()
+        d_a.mkdir(exist_ok=True)
         (d_a / "case.json").write_text('{"case_id": "a1"}', encoding="utf-8")
         (d_a / "draft.md").write_text(adv_md, encoding="utf-8")
         ins_a = inspect_input_dir(d_a)
@@ -1990,10 +2135,12 @@ Figure 1: Scaling curve from prior benchmark [4, 2].
         assert ins_a["has_references_section"] is True
         assert "numeric_[n]" in ins_a["detected_inline_styles"]
         assert any("audit-md" in c for c in ins_a["ready_to_run_commands"])
+        assert ins_a["preflight"]["protected_region_counts"]["md_reference_link"] == 2
+        assert ins_a["preflight"]["semantic_claim_review_required"] is True
 
         # 3b. path_b_external_lib (with 2-level nested subdir)
         d_b = root / "case_b"
-        (d_b / "sub1" / "sub2").mkdir(parents=True)
+        (d_b / "sub1" / "sub2").mkdir(parents=True, exist_ok=True)
         (d_b / "sub1" / "sub2" / "refs.bib").write_text(bib, encoding="utf-8")
         ins_b = inspect_input_dir(d_b)
         assert ins_b["recommended_workflow"] == "path_b_external_lib", f"Expected path_b_external_lib: {ins_b}"
@@ -2002,7 +2149,7 @@ Figure 1: Scaling curve from prior benchmark [4, 2].
 
         # 3c. hybrid_md_and_lib
         d_h = root / "case_h"
-        d_h.mkdir()
+        d_h.mkdir(exist_ok=True)
         (d_h / "manuscript.md").write_text("See [@he2015] and (Wang, 2022).", encoding="utf-8")
         (d_h / "library.bib").write_text(bib, encoding="utf-8")
         ins_h = inspect_input_dir(d_h)
@@ -2013,7 +2160,7 @@ Figure 1: Scaling curve from prior benchmark [4, 2].
 
         # 3d. latex_with_bib
         d_l = root / "case_l"
-        d_l.mkdir()
+        d_l.mkdir(exist_ok=True)
         (d_l / "paper.tex").write_text(r"\section{Intro} Prior work \cite{he2016}. \bibliography{refs}", encoding="utf-8")
         (d_l / "refs.bib").write_text(bib, encoding="utf-8")
         ins_l = inspect_input_dir(d_l)
@@ -2038,10 +2185,15 @@ Figure 1: Scaling curve from prior benchmark [4, 2].
 
     # Numeric MD manuscript claim verification
     md_claims = [
-        {"claim_id": "M1", "claim_text": "Surface binding governs kinetics.", "cited_keys": ["[1]", "2"], "verdict": "supported", "evidence_basis": "Matches reordered refs [1] and [2]."}
+        {"claim_id": "M1", "claim_text": "Electrochemical reduction kinetics depend on surface binding", "cited_keys": ["[1]", "2"], "verdict": "supported", "evidence_basis": "Matches reordered refs [1] and [2]."}
     ]
     c_md_ok = audit_claims(md_claims, manuscript_text=reordered)
     assert c_md_ok["passed"], f"Expected numeric MD claims pass: {c_md_ok}"
+    assert c_md_ok["resolved_claims"][0]["anchor_status"] == "verified_exact"
+    assert c_md_ok["resolved_claims"][0]["citation_attachment"] == "verified", c_md_ok
+
+    no_pool = audit_claims([{"claim_id": "NP", "claim_text": "Unverifiable", "cited_keys": ["ghost"], "verdict": "supported", "evidence_basis": "No library supplied."}])
+    assert not no_pool["passed"] and any("NO_REFERENCE_POOL" in e for e in no_pool["errors"])
 
     # Failing claims ledger: nonexistent key + supported without citation + bad verdict
     bad_claims = [
@@ -2053,7 +2205,7 @@ Figure 1: Scaling curve from prior benchmark [4, 2].
     assert not c_bad["passed"] and c_bad["error_count"] >= 3, f"Expected >=3 claim errors: {c_bad}"
     assert len(c_bad["nonexistent_citations"]) == 1 and c_bad["nonexistent_citations"][0]["cited_key"] == "ghost2099"
 
-    print("citation_manager.py V4 self-test PASSED")
+    print("citation_manager.py V5 self-test PASSED (masking, conflict-safe dedup, styles, claim anchors, severity, routing)")
     return 0
 
 
@@ -2062,7 +2214,7 @@ Figure 1: Scaling curve from prior benchmark [4, 2].
 # ---------------------------------------------------------------------------
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="V4 Dual-Entry Citation Manager, Auto-Router & Claim Auditor (Writing-04).")
+    ap = argparse.ArgumentParser(description="V5 Dual-Entry Citation Manager, Auto-Router & Claim Auditor (Writing-04).")
     sub = ap.add_subparsers(dest="cmd")
 
     # Auto-Router
@@ -2124,7 +2276,7 @@ def main() -> int:
             Path(args.out).parent.mkdir(parents=True, exist_ok=True)
             Path(args.out).write_text(txt, encoding="utf-8")
         print(txt)
-        return 0
+        return 1 if rep["preflight"]["objective_errors"] else 0
 
     if args.cmd == "audit-claims":
         claims_doc = json.loads(Path(args.claims).read_text(encoding="utf-8-sig"))
@@ -2190,7 +2342,7 @@ def main() -> int:
             f"({len(res['merge_decisions'])} merges, {len(res['non_merge_near_matches'])} near non-merges, "
             f"{res['static_error_count']} static errors)."
         )
-        return 0
+        return 0 if res["static_error_count"] == 0 else 1
 
     if args.cmd == "format":
         data = json.loads(Path(args.input).read_text(encoding="utf-8-sig"))
@@ -2206,7 +2358,10 @@ def main() -> int:
         dd = json.loads(Path(args.refs).read_text(encoding="utf-8-sig"))
         c_doc = json.loads(Path(args.case).read_text(encoding="utf-8-sig")) if args.case and Path(args.case).exists() else None
         r_doc = json.loads(Path(args.result).read_text(encoding="utf-8-sig")) if args.result and Path(args.result).exists() else None
-        upd, rep = renumber_and_audit(ms, dd, style=args.style, case_doc=c_doc, result_doc=r_doc)
+        upd, rep = renumber_and_audit(
+            ms, dd, style=args.style, case_doc=c_doc, result_doc=r_doc,
+            latex_mode=Path(args.manuscript).suffix.lower() == ".tex",
+        )
         Path(args.out_manuscript).parent.mkdir(parents=True, exist_ok=True)
         Path(args.out_manuscript).write_text(upd, encoding="utf-8")
         txt = json.dumps(rep, ensure_ascii=False, indent=2)

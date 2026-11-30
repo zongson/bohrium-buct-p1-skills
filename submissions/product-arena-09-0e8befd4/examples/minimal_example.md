@@ -1,6 +1,6 @@
-# Minimal Synthetic Example — Reading-14 V4 3-Step Direct Workflow (`示例 — 非正式评测答案`)
+# Minimal Synthetic Example — Reading-14 V5 3-Step Direct Workflow (`示例 — 非正式评测答案`)
 
-> **示例说明（Synthetic Example — 非正式评测答案）**：以下为完全虚构的最小合成样例，仅用于展示 V4 三步直出 CLI 参数、提取者/作者严格隔离、断行/希腊字母容错引文接地、错引局部隔离导出（`rejected_claims[]`）、四命名图 TriG / JSON-LD 自动审计编译及 `verify_contract.py` 终检流程，绝非正式评测题目或预制答案。
+> **示例说明（Synthetic Example — 非正式评测答案）**：以下为完全虚构的最小合成样例，仅用于展示 V5 三步直出 CLI 参数、提取者/作者严格隔离、断行/希腊字母容错引文接地、错引局部隔离导出（`rejected_claims[]`）、四命名图 TriG / JSON-LD 自动审计编译及 `verify_contract.py` 终检流程，绝非正式评测题目或预制答案。
 
 ---
 
@@ -21,7 +21,7 @@ catalyst 5 wt% Cu-doped CeO₂ nanorods achieved 100% CO conversion at 115 °C (
 
 ---
 
-## 2. Exact V4 3-Step Direct CLI Pipeline (100% Parity with `SKILL.md`)
+## 2. Exact V5 3-Step Direct CLI Pipeline (100% Parity with `SKILL.md`)
 
 After reading `/input/case.json` and the source paper (Step 1), write atomic claims directly into `/app/output/result.json` (Step 2), then run Step 3:
 
@@ -50,7 +50,7 @@ python3 -B /skills/weekly-skill/scripts/verify_contract.py \
 
 ```json
 {
-  "case_id": "synthetic-reading14-demo-v4",
+  "case_id": "synthetic-reading14-demo-v5",
   "status": "completed",
   "curator": "urn:agent:reading-nanopublication-skill",
   "nanopublications": [
@@ -129,7 +129,7 @@ python3 -B /skills/weekly-skill/scripts/verify_contract.py \
   ]
 }
 ```
-Notice how `np_001`'s quote cleanly matches `"the photo-\ncatalyst 5 wt% Cu-doped CeO₂ nanorods..."` automatically via V4 hyphenation & subscript normalization!
+Notice how `np_001`'s quote cleanly matches `"the photo-\ncatalyst 5 wt% Cu-doped CeO₂ nanorods..."` automatically via V5 hyphenation & subscript normalization!
 
 ---
 

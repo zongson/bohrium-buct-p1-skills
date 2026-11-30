@@ -1,12 +1,12 @@
-# 边界现场核对卡 — Reading-15（文献知识图谱构建 V4）
+# 边界现场核对卡 — Reading-15（文献知识图谱构建 V5）
 
-| 常见高危失分陷阱（虚构示意） | 脚本自动防线（`kg_engine.py` V4 / `verify_contract.py`） | Agent 必须完成的语义裁定 |
+| 常见高危失分陷阱（虚构示意） | 脚本自动防线（`kg_engine.py` V5 / `verify_contract.py`） | Agent 必须完成的语义裁定 |
 |---|---|---|
 | **多轮格式倒腾耗尽预算**：先写私有 `kg_draft.json`、再写 `query_specs.json`、最后重抄 `result.json`。 | `align`/`query`/`audit` 全部直读 `/app/output/result.json`（自动解包 `knowledge_graph`/`graph`/`kg` 与常见字段别名）；`query --auto --write-back` 一步执行 4 条真实查询并写回。 | 直接按 `/input/case.json` 契约编写 `/app/output/result.json`，把算力集中在两轮实体/条件抽取与跨篇裁定上。 |
-| **异构 JSON 入库漏段**：`primary-material.json` 为嵌套 `sections -> paragraphs` 或 `body_paragraphs`/`chunks` 字典。 | `ingest` 递归自适应解析嵌套 JSON、JATS XML（`<p>`/`<sec>`/`<abstract>`/`<caption>`）及 `.md`/`.txt` 回退。 | 核对 `corpus_index.json` 的 `paper_count` 与 `paragraph_count` 非零；公式/上下标存疑时回查 `secondary-publisher.xml`。 |
+| **异构 JSON 入库漏段 / 跨篇对齐靠记忆**：`primary-material.json` 为嵌套 `sections -> paragraphs` 或 `body_paragraphs`/`chunks` 字典；共享术语散落在两篇。 | `ingest` 一步输出隔离段落、`duplicate_format_groups`、`shared_entity_candidates[]` 和默认 `shared_entity_candidates.md`；候选含跨篇频次和双篇短引，全部 `candidate` 且 `auto_merge=false`。 | 核对 `paper_count`/`paragraph_count`；把候选当阅读索引而非合并结论，逐条裁定 `merge`/`do_not_merge`；公式回查 publisher XML。 |
 | **Paper 1 元数据污染 Paper 2**：把 `material.json` 或 `case.json` 根级 `doi`/`title`/`authors` 抄到第二篇。 | `audit` 检出重复或跨篇错抄的 DOI/标题/作者即报 `metadata_contamination`。 | 严格按 `corpus-manifest.json` 独立绑定每篇的 `source_id`、`doi`、`title`、`authors`、`license`、`sha256`。 |
 | **规范术语误杀 vs 真正幻觉节点**：原文写 `α-Al2O3` / `CO₂` / `Pt-Co nanoparticles`，节点写成 `alpha-Al2O3` / `CO2` / `Pt-Co nanoparticle`；或凭常识塞入原文未提的 `Graph Attention Network`。 | `audit` 归一化希腊字母、上下标、连字符、单复数与篇别后缀：`>= 75%` **PASS**，`50%–75%` 仅发 `REVIEW_WARN: partial_mention_match`，`< 50%` 才报 `HARD_ERROR: unmentioned_hallucinated_node`。 | 仅抽取原文显式出现的科研实体并保留精确 `aliases`；收到 `REVIEW_WARN` 时复核标签是否忠实于原文；区分 `author_claim` 与 `cited_prior_work`。 |
 | **JATS 语料伪造 PDF 页码**：输入仅有 JATS `paragraph_id`，却输出 `pdf_page: 1` 或 `"Page 1"`。 | `audit` 在 JATS-only 语料上拦截任何 `pdf_page`/`page`/`locator_type: "pdf_page"` 或伪造 `page_1` ID，报 `fabricated_pdf_page`。 | 全部证据锚点统一写 `locator_type: "jats_paragraph_id"`、真实 `paragraph_id` 与原文短引。 |
 | **同篇多格式冒充跨篇 / 强行合并不同样品**：把 `secondary-material.json` + `secondary-publisher.xml` 当两篇，或把不同电解液的 `Pt-Co` 合成单节点。 | `align` 与 `audit` 识别 `duplicate_format_groups`，拦截 `same_paper_duplicate_format_claimed_as_cross_paper`，并强制多篇图谱同时含 `merge` 与 `do_not_merge`。 | 仅标准化概念/指标可 `merge`；不同物理样品、模型实例、数据集或条件一律写 `do_not_merge` 并附 `condition_difference`。 |
-| **查询不足或同名简称静默折叠**：手写查询遗漏导致 `< 3` 条，或两篇共享简称 `RC` 时混成一个节点。 | `query --auto` 自动执行 `Q1 compare`、`Q2 path`、`Q3 neighborhood`、`Q4 alias`（命中 `>= 2` 未合并节点返回 `status: "ambiguous"`）或 `verify_relation`（`status: "indeterminate"`）。 | 如任务含特定问题，可追加 `--queries` 自定义查询；确认 `queries[]` 不少于 3 条且无跨条件强行合并结论。 |
+| **查询不足、伪查询或同名简称静默折叠**：手写查询遗漏导致 `< 3` 条、空结果冒充已执行，或两篇共享简称 `RC` 时混成一个节点。 | `query --auto` 真实执行并回写 4 条；`audit` 检查至少 3 个唯一 query_id、合法类型/状态及非空子图/证据载荷。别名命中多个未合并节点返回 `ambiguous`，无证据关系返回 `indeterminate`。 | 确认自动结果未跨条件合并；任务指定问题可追加 `--queries`，不得用预制查询文本代替真实执行。 |
 | **`result.json` 契约缺字段**：漏掉 `/input/case.json` 的 `output_contract` 字段或 `case_id` 类型不一致。 | `verify_contract.py /input/case.json /app/output/result.json` 递归核对全字段与精确类型。 | 终盘交付前确认 `audit` 与 `verify_contract.py` 均退出码 `0`。 |

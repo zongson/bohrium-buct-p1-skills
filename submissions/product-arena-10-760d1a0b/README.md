@@ -1,11 +1,12 @@
-# Reading-15: Literature Knowledge Graph Builder (`reading-literature-kg` v4.0)
+# Reading-15: Literature Knowledge Graph Builder (`reading-literature-kg` v5.0)
 
 Evidence-grounded, zero-dependency multi-paper scientific literature knowledge graph Skill designed for Harbor Reading-15 (`product-arena-10-760d1a0b`).
 
-## Architecture & V4 Breakthrough Upgrades
+## Architecture & V5 Breakthrough Upgrades
 
 Synthesizes proven graph-engineering mechanisms from `HKUDS/LightRAG`, `microsoft/graphrag`, and `Future-House/paper-qa`, engineered for minimal agent turn overhead and maximum grounding precision:
 
+- **One-Step Shared Candidate Discovery (`ingest`, V5)**: Every ingest ranks frequent normalized surface forms shared by at least two independent `source_id`s, with per-paper frequencies and verbatim `{source_id, paragraph_id, quote}` anchors. Results are embedded as `shared_entity_candidates[]` and `alignment_suggestions[]` in `corpus_index.json` and rendered by default to `shared_entity_candidates.md` beside `--out` (override with `--candidates-out`). Every row is explicitly `decision: candidate`, `auto_merge: false`; same-paper formats are collapsed before discovery and cannot become cross-paper evidence.
 - **Direct-on-Output Flexible KG Extraction**: `align`, `query`, and `audit` accept EITHER standalone `kg.json` OR `/app/output/result.json` directly — auto-unwrapping `knowledge_graph`/`graph`/`kg`/root objects and normalizing common aliases (`nodes`/`entities`, `edges`/`relations`/`triples`, `alignment_decisions`/`alignments`/`entity_alignment`, `queries`/`query_results`). Eliminates multi-turn schema-rewriting tax.
 - **Smart Normalized Entity-Mention Grounding (`kg_engine.py audit`)**: Normalizes hyphens, punctuation, Greek symbols (`α↔alpha`, `β↔beta`, `μ↔mu`), subscripts/superscripts (`CO₂↔CO2`), English singular/plural forms, and paper-scope suffixes (`(Paper 1)`, `[primary]`):
   - Substring match or `>= 75%` core content token overlap → **PASS**
@@ -17,22 +18,22 @@ Synthesizes proven graph-engineering mechanisms from `HKUDS/LightRAG`, `microsof
   - `Q3` (`neighborhood`): Highest-degree hub entity neighborhood with verbatim `evidence_quotes`
   - `Q4` (`alias` or `verify_relation`): Explicit cross-paper homonym/ambiguity check (`status: "ambiguous"`) OR unsupported cross-paper relation probe (`status: "indeterminate"`)
   - Custom `--queries <file>` supporting all 5 modes (`compare`, `path`, `neighborhood`, `verify_relation`, `alias`) remains fully supported.
-- **Preserved Core Invariants**: Schema-adaptive recursive ingestion (`corpus-manifest.json`, nested JSON, JATS XML, `.md`/`.txt`), strict Paper-1→Paper-2 DOI/title/author isolation (`metadata_contamination`), zero fabricated PDF page locators on JATS-only corpora (`fabricated_pdf_page`), same-paper multi-format duplicate guard (`duplicate_format_groups`), closed-world endpoints (zero self-loops/dangling edges), `merge` + `do_not_merge` alignment audit, rich GraphML (`source_ids` & `evidence_anchors`) + JSON export, and recursive Harbor `verify_contract.py`.
+- **Preserved Core Invariants + Strict V5 Evidence**: Schema-adaptive recursive ingestion, strict Paper-1→Paper-2 DOI/title/author isolation, zero fabricated PDF page locators on JATS-only corpora, `duplicate_format_groups`, closed-world endpoints, and coexisting `merge` + `do_not_merge` decisions. Evidence quotes must be contiguous normalized source excerpts (Greek/subscript/dash variants allowed); legal JATS `p1`/`p2` IDs are accepted while absent `page_1` is rejected. Audit also rejects duplicate/empty-payload query placeholders, and GraphML/JSON export preserves `source_ids` & `evidence_anchors`.
 
 ## Directory Layout
 
 ```text
 product-arena-10-760d1a0b/
-├── SKILL.md                                    # Agent entry point (V4 crisp 3-step direct pipeline)
-├── README.md                                   # Architecture, V4 upgrades & CLI overview
+├── SKILL.md                                    # Agent entry point (V5 crisp 3-step direct pipeline)
+├── README.md                                   # Architecture, V5 upgrades & CLI overview
 ├── scripts/
-│   ├── kg_engine.py                            # Zero-dependency V4 ingest/align/query(--auto)/audit/export engine
+│   ├── kg_engine.py                            # Zero-dependency V5 ingest/align/query(--auto)/audit/export engine
 │   └── verify_contract.py                      # Recursive output_contract & case_id verifier
 ├── references/
 │   ├── field_checklist.md                      # Boundary-trap checklist (script vs LLM responsibilities)
 │   └── kg_schema_and_alignment_rules.md        # Ontology, alignment matrix, JATS provenance & incremental rules
 └── examples/
-    └── minimal_example.md                      # Synthetic 2-paper V4 walkthrough (示例 — 非正式评测答案)
+    └── minimal_example.md                      # Synthetic 2-paper V5 walkthrough (示例 — 非正式评测答案)
 ```
 
 ## Dependencies & Self-Tests

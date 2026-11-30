@@ -1,9 +1,9 @@
 ---
 name: reading-pdf-parser
-description: "Parse scientific PDFs and academic documents into verifiable structured JSON and Markdown with page-level native-text coverage reconciliation & missing-line auto-recovery (recovered_fallback), footnote/caption/equation-safe header-footer filtering, guarded multi-column XY-Cut reading order, open/booktabs & whitespace table recovery, internal-text deduplication, selective OCR overlay on degraded/PUA/CID pages, targeted visual page rendering, and Harbor output_contract verification. Activate for 文献文档解析, PDF parsing, multi-column layout recovery, scientific table/formula extraction, scanned paper OCR, or Harbor Reading-01 cases."
+description: "Parse scientific PDFs into verifiable structured JSON and Markdown with page-level coverage recovery, safe marginalia filtering, guarded multi-column XY-Cut, open/booktabs table recovery, selective OCR, and V5 automatic layout_quality_report.md containing every page's coverage, cross-page continuation pairs, formula/page index, and non-multimodal bbox/font-size/missing-glyph risks. Includes targeted rendering and Harbor output_contract verification. Activate for 文献文档解析, scientific PDF/table/formula parsing, scanned OCR, or Harbor Reading-01."
 ---
 
-# Reading-01｜科研文献文档解析 (`reading-pdf-parser` v4.0)
+# Reading-01｜科研文献文档解析 (`reading-pdf-parser` v5.0)
 
 ## 1. 触发边界与四大工程红线 / Scope & Four Engineering Pillars
 
@@ -16,7 +16,7 @@ description: "Parse scientific PDFs and academic documents into verifiable struc
    - **安全页眉/页脚过滤**：仅隔离真正跨页复现的页眉/页脚或独立页码；凡含**脚注标记（`1`, `*`, `†`, `注：`）、图表题注（`Fig.`, `Table`, `图`, `表`）、公式编号 `(1)` 或正文断句续行**一律保护，绝不误删。
 2. **排得对（Guarded XY-Cut Reading Order）**：采用**带稀疏双栏守卫的递归 XY-Cut**，仅当左右两栏均有多行、足够垂直跨度且中缝清晰时才分栏，避免居中标题或左右短语被误拆。
 3. **拆得清（3-Tier Tables, Monotonic Headings & Math）**：三层表格恢复（`pymupdf_find_tables` / `pdfplumber` → `booktabs_vector` 水平矢量线 → `whitespace_alignment` 空白列对齐）+ 表内文本块原子去重；单调章节层级（深度步进 ≤ +1）；公式编号配对与 LaTeX 平衡校验。
-4. **核得回（Verifiable Provenance & Contract Adaptation）**：每块文本/表格/公式均带 `page` 与 `bbox`；OCR 覆盖乱码时保留 `garbled_provenance`；直接按 `/input/case.json` 的 `output_contract` 输出 `/app/output/result.json`，客观不可读处标注 `[UNREADABLE: pN bbox=...]` 并写入 `uncertainty`。
+4. **核得回（Verifiable Provenance, One-Step Layout QA & Contract Adaptation）**：每块文本/表格/公式均带 `page` 与 `bbox`；`parse` 一步生成 `layout_quality_report.md`（逐页恢复前覆盖率、跨页续表候选配对、公式/页码索引、几何/字号/缺字风险）；OCR 覆盖乱码时保留 `garbled_provenance`；直接按 `/input/case.json` 的 `output_contract` 输出 `/app/output/result.json`，客观不可读处标注 `[UNREADABLE: pN bbox=...]` 并写入 `uncertainty`。布局启发式仅报 `ADVISORY_WARN`，默认 rc=0。
 
 ---
 
@@ -41,15 +41,18 @@ python3 -B /skills/weekly-skill/scripts/pdf_parser_toolkit.py parse \
   --input /input/<target.pdf> \
   --mode auto \
   --out-json /app/work/document_structure.json \
-  --out-md /app/output/parsed_document.md
+  --out-md /app/output/parsed_document.md \
+  --layout-report /app/output/layout_quality_report.md
 ```
-*(若需对特定页强制非重叠 OCR 覆盖，加 `--ocr-pages 1,3-5 --ocr-dpi 240 --ocr-lang eng+chi_sim`；若任务契约同时要求交付 IR，可将 `--out-json` 写至 `/app/output/document_structure.json`。)*
+*(若需对特定页强制非重叠 OCR 覆盖，加 `--ocr-pages 1,3-5 --ocr-dpi 240 --ocr-lang eng+chi_sim`；若任务契约同时要求交付 IR，可将 `--out-json` 写至 `/app/output/document_structure.json`。省略 `--layout-report` 时默认写到 `--out-md` 同目录的 `layout_quality_report.md`。)*
+报告包含逐页恢复前覆盖率、跨页续表候选配对、公式/页码索引与几何风险；扫描/稀疏页覆盖率标 `not_applicable`，不伪记为 0%。续表仅配对、不自动合并；正常 CJK/希腊字母、标题和普通脚注字号不应标异常。pdftotext-only 回退无精确几何时明确标 `unavailable`。
 
-解析完毕后，**立即检查 `document_structure.json` 中的四类标红信号**：
+解析完毕后，**立即检查布局报告与 `document_structure.json` 中的五类标红信号**：
 1. `low_coverage_pages[]`（`coverage_ratio < 0.88` 及自动补回的 `recovered_fallback` 块，核对是否含被压平的脚注、题注或边栏表格单元格）；
 2. `tables[]` 中 `continues_prev: true` 的跨页续表或无框三线表；
 3. `quality_summary.garbled_blocks_remaining > 0` 或 `ocr_pages_applied` 涉及页；
-4. `equations[]` 中 `latex_balanced == false` 的复杂公式。
+4. `equations[]` 中 `latex_balanced == false` 的复杂公式；
+5. `layout_quality.anomalies[]` 的页码/bbox 溢出、极端字号与 PUA/CID/U+FFFD 缺字风险（全部 `ADVISORY_WARN`，不误阻塞 rc）。
 
 **仅对上述被标红的存疑页**运行 `render` 渲染高清 PNG 进行视觉核对（节省预算，详见 [field_checklist.md](references/field_checklist.md)）：
 ```bash
@@ -82,18 +85,19 @@ python3 -B /skills/weekly-skill/scripts/verify_contract.py \
 
 | 异常情形 | 判定信号 | 强制处置动作 |
 |---|---|---|
-| 加密/损坏 PDF | `probe.is_encrypted == true` 或打开失败 | 置 `status: "refused"` / `"unverifiable"`，记录原因至 `uncertainty`，零编造。 |
+| 加密/损坏 PDF | `probe.is_encrypted == true` 或打开失败 | 置 `status: "refused"` / `"unverifiable"`，记录原因至 `uncertainty`，零编造；缺失输入、加密或无可用提取后端为客观硬错，parse rc=1。 |
 | 某页原生文本疑似漏提 | `low_coverage_pages` 非空（`coverage_ratio < 0.88`） | 核查 `missing_lines` 与自动补回的 `recovered_fallback` 块，对该页运行 `render` 视觉核实并融入最终输出。 |
 | 无文字层扫描页 / 字体乱码 | `native_chars < 80` 或 `pua_cid_garbled` / `(cid:\d+)` | `parse --mode auto` 或 `--ocr-pages` 定向非重叠 OCR 覆盖并保留 `garbled_provenance`；无 `tesseract` 时 `render` 视觉复核或在 `uncertainty` 说明并置 `partial`。 |
 | 开放三线表 / 跨页续表 | `booktabs_vector` / `whitespace_alignment` / `continues_prev: true` | 对标红页运行 `render` 复核表头、空单元格与行边界，保守合并并在 `change_records` 留痕。 |
+| 几何/字体风险 | `layout_quality.anomalies[]` | 仅为 `ADVISORY_WARN`；按页码/bbox 定向渲染复核，不因启发式警告删除正确内容。 |
 
 ---
 
 ## 4. 随附资源索引 / Bundled Resources
 
-- `scripts/pdf_parser_toolkit.py`：V4 `probe` / `parse` / `render` 与 `--self-test` 确定性解析引擎（含逐页覆盖率对账与安全页眉页脚过滤）。
+- `scripts/pdf_parser_toolkit.py`：V5 `probe` / `parse` / `render` 与 `--self-test` 确定性解析引擎（含逐页覆盖率对账、安全页眉页脚过滤和自动 `layout_quality_report.md`）。
 - `scripts/validate_output.py`：面向 Reading-01 的契约与溯源审计器（`--structure` 可选，直接适配任意 `output_contract`，含 `--self-test`）。
 - `scripts/verify_contract.py`：递归校验 `case_id` 类型/值及 `output_contract` 全字段规范（`--self-test`）。
-- `references/schema_and_rules.md`：V4 IR Schema（含 `low_coverage_pages` 与 `recovered_fallback`）、阈值规则与 QA 清单。
+- `references/schema_and_rules.md`：V5 IR/布局报告 Schema（含 `low_coverage_pages`、`recovered_fallback`、续表配对、公式索引与几何风险）、阈值规则与 QA 清单。
 - `references/field_checklist.md`：覆盖率对账、脚注/题注保护、稀疏双栏与无框三线表现场核对卡。
 - `examples/minimal_example.md`：最小合成调用示例（**示例 — 非正式评测答案**）。

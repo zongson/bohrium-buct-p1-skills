@@ -1,4 +1,4 @@
-# Field Dictionary, Anchor Syntax & Adaptive Audit Spec (`reading-structured-notes` v4.0)
+# Field Dictionary, Anchor Syntax & Adaptive Audit Spec (`reading-structured-notes` v5.0)
 
 ## 1. Deterministic Anchor & Span Convention (`anchors.json`)
 
@@ -16,7 +16,7 @@ Every claim, metric, Paper Card slot (when `reporting_status` is not `not_report
 
 - **Verbatim Quote Rule**: Pair each `anchor_id` with a short contiguous verbatim quote (10–35 words / 15–60 Chinese chars) copied from the anchored paragraph. Quotes with `<35%` token overlap trigger `HARD_ERROR`; `35%–78%` emit a non-blocking `ADVISORY`.
 
-## 2. Schema-Adaptive JSON & Markdown Containers (`audit-notes` v4.0)
+## 2. Schema-Adaptive JSON & Markdown Containers (`audit-notes` v5.0)
 
 `notes_engine.py audit-notes --notes <path>` accepts `/app/output/result.json`, `/app/output/structured_notes.md`, or any draft JSON directly:
 
@@ -45,8 +45,10 @@ Every claim, metric, Paper Card slot (when `reporting_status` is not `not_report
 | Severity Tier | Exit Code | Triggers |
 |---|---|---|
 | **`HARD_ERROR`** | `1` (`passed: false`) | Broken/nonexistent `anchor_id`; fabricated non-empty quote (`<35%` token overlap vs anchored paragraph); `case_id` or `output_contract` failure (when `--case` is provided). |
-| **`CRITICAL_REVIEW`** | `0` (`passed: true`) | `possible_digit_transposition` (`41` vs `14`, `2.35` vs `2.53`); undisclosed `cross_section_conflicts` (`92.4%` vs `89.1%`); `provenance_role: "author_work"` paired with citation markers; missing explicitly requested field. |
-| **`ADVISORY`** | `0` (`passed: true`) | Optional missing subfields (`provenance_role`, `preconditions`, `anchors` on custom schemas); paraphrased quote (`35%–78%` overlap); numeric tokens inside a `not_reported` field. |
+| **`CRITICAL_REVIEW`** | `0` (`passed: true`) | `possible_digit_transposition`; source condition absent from statement/preconditions; quote-local citation attributed as `author_work`; requested field missing; cross-section values not disclosed with both values and both anchors. |
+| **`ADVISORY`** | `0` (`passed: true`) | Optional missing subfields only when in scope; paraphrased quote (`35%–78%` overlap); numeric tokens inside a `not_reported` field. |
+
+V5 structured report keys: `requested_field_audit[]` records requested/canonical key, found state and exact JSON path; `evidence_checks[]` records anchor existence, section, SHA and quote overlap; `condition_reviews[]` lists exact source condition spans and uncovered values; `provenance_reviews[]` includes the quote-local citation context; `conflict_disclosures[]` records value/anchor disclosure separately. All heuristic tiers return rc=0.
 
 - **`provenance_role`**: `author_work` (paper's own finding) | `cited_prior_work` (attributed to `[12]` / `et al.`) | `inferred` (explicitly marked synthesis).
 
@@ -57,7 +59,7 @@ Every claim, metric, Paper Card slot (when `reporting_status` is not `not_report
 case_id: "<case_id>"
 status: "completed|partial|unverifiable"
 skill: reading-structured-notes
-version: "4.0"
+version: "5.0"
 ---
 
 # Structured Paper Notes (<case_id>)

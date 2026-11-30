@@ -1,27 +1,22 @@
 #!/usr/bin/env python3
-"""Zero-dependency multi-paper JATS/JSON/XML Literature Knowledge Graph engine (V4, Reading-15).
+"""Zero-dependency multi-paper JATS/JSON/XML Literature Knowledge Graph engine (V5, Reading-15).
 
-Synthesizes architectural invariants from HKUDS/LightRAG, microsoft/graphrag, and Future-House/paper-qa:
-- Schema-adaptive multi-paper corpus ingestion (nested JSON, JATS XML, MD/TXT fallback) with strict metadata isolation
-- Direct-on-output flexible KG extraction (accepts standalone kg.json OR /app/output/result.json directly,
-  auto-unwrapping knowledge_graph/graph/kg and normalizing nodes/entities, edges/relations/triples,
-  alignment_decisions/alignments, queries/query_results)
-- Conservative cross-paper alignment candidate detection (separating concept merges from non-mergeable samples/conditions)
-- 5-mode deterministic graph query engine (neighborhood, path, compare, verify_relation, alias) PLUS
-  1-command `query --auto` generating 4 real evidence-backed queries with zero manual query_specs.json friction
-- Smart normalized entity-mention grounding (Greek/subscript/hyphen/plural/scope-suffix aware;
-  >=75% PASS, 50-75% REVIEW_WARN: partial_mention_match, <50% HARD_ERROR: unmentioned_hallucinated_node)
-- Full-graph provenance & isolation audit (catching DOI leakage, fabricated PDF pages, self-loops,
-  same-paper duplicate-format claims) and rich GraphML (with source_ids & evidence_anchors) + JSON export
+Direct-on-output pipeline with strict independent-paper provenance. V5 ingest additionally emits a
+ranked cross-paper shared-entity candidate table and alignment suggestions; candidates never merge
+automatically. Five deterministic query modes and four-query --auto --write-back are preserved.
+Objective evidence/graph/contract errors return rc=1; mention heuristics remain non-blocking.
 """
 
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
 import json
 import math
+import os
 import re
+import shutil
 import tempfile
 import xml.etree.ElementTree as ET
 from collections import deque
@@ -52,6 +47,16 @@ MERGE_DECISIONS = {"merge", "merged", "canonical_merge"}
 NON_MERGE_DECISIONS = {"do_not_merge", "conflict_kept_separate", "kept_separate", "distinct_condition"}
 SKIP_JSON_NAMES = {"case.json", "corpus-manifest.json", "result.json", "audit_report.json"}
 SKIP_TEXT_NAMES = {"task.md", "readme.md", "skill.md", "github_url.txt"}
+CANDIDATE_STOPWORDS = STOPWORDS | {
+    "about", "after", "before", "between", "during", "under", "over", "than", "then",
+    "their", "there", "which", "while", "within", "using", "used", "use", "show", "shows",
+    "showed", "reported", "reports", "results", "result", "study", "paper", "figure", "table",
+    "however", "moreover", "furthermore", "respectively", "commercial", "supported", "achieves",
+    "k", "c", "pa", "kpa", "mpa", "gpa", "bar", "atm", "m", "mm", "mv", "s",
+}
+CANDIDATE_TOKEN_RE = re.compile(
+    r"[A-Za-zα-ωΑ-Ωµ][A-Za-z0-9α-ωΑ-Ωµ/+]*(?:[-–][A-Za-z0-9α-ωΑ-Ωµ/+]+)*|[\u4e00-\u9fff]{2,}"
+)
 
 GREEK_AND_SUBSUP_MAP: dict[str, str] = {
     "α": "alpha", "Α": "alpha",
@@ -669,7 +674,7 @@ def ingest_corpus(input_dir: Path) -> dict[str, Any]:
             })
 
     locator_mode = "pdf_page" if has_pdf_pages else "jats_paragraph_id"
-    return {
+    corpus = {
         "locator_type": locator_mode,
         "has_pdf_pages": has_pdf_pages,
         "paper_count": len(papers),
@@ -680,6 +685,126 @@ def ingest_corpus(input_dir: Path) -> dict[str, Any]:
         "papers": papers,
         "paragraphs": paragraphs,
     }
+    candidates = discover_shared_entity_candidates(corpus)
+    corpus["shared_entity_candidates"] = candidates
+    corpus["alignment_suggestions"] = [
+        {
+            "candidate_id": c["candidate_id"], "normalized_key": c["normalized_key"],
+            "decision": "candidate", "auto_merge": False,
+            "required_review": "Verify entity type, definition, source-specific conditions and physical/sample identity; then record merge or do_not_merge with evidence.",
+        }
+        for c in candidates
+    ]
+    corpus["candidate_policy"] = "Candidates are retrieval hints only; no candidate is automatically merged and same-paper duplicate formats never count as cross-paper support."
+    return corpus
+
+
+def _candidate_quote(text: str, surface: str, width: int = 160) -> str:
+    """Return a short contiguous verbatim excerpt around a surface form."""
+    match = re.search(re.escape(surface), text, flags=re.I)
+    if not match:
+        return text[:width]
+    start = max(0, match.start() - width // 3)
+    end = min(len(text), match.end() + width // 2)
+    return text[start:end].strip()
+
+
+def discover_shared_entity_candidates(corpus: dict[str, Any], limit: int = 40) -> list[dict[str, Any]]:
+    """Rank frequent surface candidates shared by >=2 independent source_ids.
+
+    The function performs discovery only. It never changes graph nodes or emits a merge decision.
+    """
+    aggregated: dict[str, dict[str, Any]] = {}
+    for rec in (corpus.get("paragraphs") or {}).values():
+        sid = str(rec.get("source_id") or "").strip()
+        pid = str(rec.get("paragraph_id") or "").strip()
+        text = str(rec.get("text") or "").strip()
+        if not sid or not pid or not text:
+            continue
+        tokens = CANDIDATE_TOKEN_RE.findall(text)
+        seen_in_para: set[str] = set()
+        for i in range(len(tokens)):
+            for size in range(1, 5):
+                part = tokens[i:i + size]
+                if len(part) != size or any(t.lower() in CANDIDATE_STOPWORDS for t in part):
+                    continue
+                surface = " ".join(part)
+                key = norm_key(surface)
+                if len(key) < 2:
+                    continue
+                if size == 1 and len(key) < 4 and not (surface.isupper() or any(ch.isdigit() for ch in surface)):
+                    continue
+                if size == 1 and surface.lower() in CANDIDATE_STOPWORDS:
+                    continue
+                bucket = aggregated.setdefault(key, {
+                    "normalized_key": key, "surfaces": {}, "mentions": 0,
+                    "source_counts": {}, "paragraph_keys": set(), "evidence_by_source": {},
+                })
+                bucket["surfaces"][surface] = bucket["surfaces"].get(surface, 0) + 1
+                bucket["mentions"] += 1
+                bucket["source_counts"][sid] = bucket["source_counts"].get(sid, 0) + 1
+                bucket["paragraph_keys"].add(f"{sid}::{pid}")
+                if sid not in bucket["evidence_by_source"]:
+                    bucket["evidence_by_source"][sid] = {
+                        "source_id": sid, "paragraph_id": pid,
+                        "quote": _candidate_quote(text, surface), "locator_type": corpus.get("locator_type", "jats_paragraph_id"),
+                    }
+                seen_in_para.add(key)
+
+    # Only cross-source candidates survive; remove shorter n-grams with identical evidence coverage.
+    cross = {k: b for k, b in aggregated.items() if len(b["source_counts"]) >= 2 and b["mentions"] >= 2}
+    remove: set[str] = set()
+    for key, bucket in cross.items():
+        for other_key, other in cross.items():
+            if key == other_key or len(other_key) <= len(key):
+                continue
+            if key in other_key and bucket["paragraph_keys"] == other["paragraph_keys"]:
+                remove.add(key)
+                break
+    ranked = sorted(
+        (b for k, b in cross.items() if k not in remove),
+        key=lambda b: (-len(b["source_counts"]), -len(b["paragraph_keys"]), -b["mentions"], b["normalized_key"]),
+    )[:max(0, limit)]
+    out: list[dict[str, Any]] = []
+    for idx, bucket in enumerate(ranked, start=1):
+        surfaces = sorted(bucket["surfaces"], key=lambda s: (-bucket["surfaces"][s], -len(s), s.lower()))
+        evidence = [bucket["evidence_by_source"][sid] for sid in sorted(bucket["evidence_by_source"])]
+        out.append({
+            "candidate_id": f"C{idx:03d}", "normalized_key": bucket["normalized_key"],
+            "canonical_surface": surfaces[0], "surface_forms": surfaces,
+            "source_ids": sorted(bucket["source_counts"]), "paper_count": len(bucket["source_counts"]),
+            "paragraph_count": len(bucket["paragraph_keys"]), "mention_count": bucket["mentions"],
+            "mentions_by_source": dict(sorted(bucket["source_counts"].items())),
+            "evidence": evidence, "decision": "candidate", "auto_merge": False,
+            "alignment_suggestion": "Review for merge or do_not_merge; shared terminology alone is insufficient.",
+        })
+    return out
+
+
+def render_shared_candidate_markdown(corpus: dict[str, Any]) -> str:
+    candidates = corpus.get("shared_entity_candidates") or []
+    lines = [
+        "# Cross-paper shared entity candidates (discovery only)", "",
+        "**No candidate is automatically merged. Confirm entity type, conditions and physical/sample identity before `merge` or `do_not_merge`.**", "",
+        "| Candidate | Surface forms | Papers | Paragraphs | Mentions | Sources | Alignment suggestion |",
+        "|---|---|---:|---:|---:|---|---|",
+    ]
+    for c in candidates:
+        lines.append(
+            f"| {c['candidate_id']} | {', '.join(c['surface_forms'])} | {c['paper_count']} | "
+            f"{c['paragraph_count']} | {c['mention_count']} | {', '.join(c['source_ids'])} | candidate only; manual evidence review |"
+        )
+    if not candidates:
+        lines.append("| — | No cross-source candidate detected | 0 | 0 | 0 | — | Do not invent an alignment |")
+    lines.extend(["", "## Verbatim evidence", "", "| Candidate | source_id | paragraph_id | Short quote |", "|---|---|---|---|"])
+    for c in candidates:
+        for ev in c["evidence"]:
+            quote = str(ev["quote"]).replace("|", "\\|")
+            lines.append(f"| {c['candidate_id']} | {ev['source_id']} | {ev['paragraph_id']} | {quote} |")
+    lines.extend(["", "## Same-paper duplicate-format groups", ""])
+    for grp in corpus.get("duplicate_format_groups") or []:
+        lines.append(f"- `{json.dumps(grp, ensure_ascii=False)}` — not independent cross-paper evidence.")
+    return "\n".join(lines) + "\n"
 
 
 def propose_alignments(kg_raw: dict[str, Any], corpus: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -1067,6 +1192,7 @@ def execute_queries(kg_raw: dict[str, Any], query_specs: list[dict[str, Any]]) -
                     "candidate_node_ids": cand_ids,
                     "nodes": hits,
                     "edges": [],
+                    "evidence_quotes": _collect_evidence_quotes(hits, []),
                     "note": "Disambiguate with source_id or exact node_id",
                 })
             elif len(hits) == 1:
@@ -1109,6 +1235,7 @@ def execute_queries(kg_raw: dict[str, Any], query_specs: list[dict[str, Any]]) -
                     "candidate_node_ids": [str(n["id"]) for n in hits],
                     "nodes": hits,
                     "edges": [],
+                    "evidence_quotes": _collect_evidence_quotes(hits, []),
                     "note": "Disambiguate with source_id or exact node_id",
                 })
                 continue
@@ -1246,13 +1373,23 @@ def execute_queries(kg_raw: dict[str, Any], query_specs: list[dict[str, Any]]) -
             else:
                 status = "indeterminate"
                 note = "Relation is not reported or unsupported under corpus evidence."
+            related_edges = hits + [e for e in contradictions if e not in hits]
+            related_node_ids = {str(src_id), str(tgt_id)}
+            for e in related_edges:
+                related_node_ids.update((str(e.get("source")), str(e.get("target"))))
+            related_nodes = [nodes[nid] for nid in sorted(related_node_ids) if nid in nodes]
             results.append({
                 "query_id": qid,
                 "question": question,
                 "type": "verify_relation",
                 "status": status,
+                "source_id": src_id,
+                "target_id": tgt_id,
+                "relation_type": rtype,
+                "nodes": related_nodes,
                 "supporting_edges": hits,
                 "contradicting_edges": contradictions,
+                "evidence_quotes": _collect_evidence_quotes(related_nodes, related_edges),
                 "note": note,
             })
     return results
@@ -1453,18 +1590,23 @@ def audit_kg(corpus: dict[str, Any], kg_raw: dict[str, Any], case_doc: dict[str,
             return resolved_texts
         for ev in ev_list:
             if not isinstance(ev, dict):
+                errors.append(f"invalid_evidence_record: {owner} evidence entries must be objects.")
                 continue
             sid = str(ev.get("source_id") or "").strip()
             pid = str(ev.get("paragraph_id") or "").strip()
             quote = str(ev.get("quote") or "").strip()
             key = f"{sid}::{pid}"
+            if not sid or not pid:
+                errors.append(f"missing_source_or_paragraph_id: {owner} requires non-empty source_id and paragraph_id.")
             if jats_only and (
                 ev.get("pdf_page") is not None
                 or ev.get("page") is not None
-                or str(ev.get("locator_type") or "").lower() == "pdf_page"
+                or str(ev.get("locator_type") or "").lower() in {"pdf_page", "page", "pdf"}
                 or (FAKE_PAGE_PID_RE.match(pid) and key not in paras)
             ):
                 errors.append(f"fabricated_pdf_page: {owner} emitted PDF page locator on JATS-only corpus.")
+            if jats_only and ev.get("locator_type") not in (None, "jats_paragraph_id"):
+                errors.append(f"invalid_jats_locator_type: {owner} must use jats_paragraph_id, got {ev.get('locator_type')!r}.")
             if paras and key not in paras:
                 errors.append(f"unresolved_corpus_anchor: {owner} references missing anchor {key!r}")
             elif paras:
@@ -1472,11 +1614,12 @@ def audit_kg(corpus: dict[str, Any], kg_raw: dict[str, Any], case_doc: dict[str,
                 resolved_texts.append(ptext)
                 if not quote:
                     errors.append(f"missing_quote: {owner} evidence for {key} lacks verbatim quote.")
-                elif norm_spaced(quote) not in norm_spaced(ptext) and norm_text(quote) not in norm_text(ptext):
-                    qt = set(re.findall(r"[a-z0-9\u4e00-\u9fff]+", norm_spaced(quote)))
-                    st = set(re.findall(r"[a-z0-9\u4e00-\u9fff]+", norm_spaced(ptext)))
-                    if not qt or (len(qt & st) / len(qt)) < 0.75:
-                        errors.append(f"quote_not_grounded: {owner} quote failed verbatim grounding in {key}")
+                else:
+                    if len(quote) > 320:
+                        warnings.append(f"long_quote_review: {owner} quote in {key} exceeds 320 characters; use a short contiguous excerpt.")
+                    # Greek/subscript/dash/whitespace normalization is allowed; arbitrary paraphrase is not a quote.
+                    if norm_spaced(quote) not in norm_spaced(ptext) and norm_text(quote) not in norm_text(ptext):
+                        errors.append(f"quote_not_verbatim: {owner} quote is not a contiguous normalized excerpt of {key}")
         return resolved_texts
 
     # 2. Node provenance + smart normalized entity-mention grounding audit
@@ -1503,6 +1646,20 @@ def audit_kg(corpus: dict[str, Any], kg_raw: dict[str, Any], case_doc: dict[str,
                     f"REVIEW_WARN: partial_mention_match: node:{nid} ({n.get('name')!r}) "
                     f"matched {ratio:.0%} (50-75%) of tokens in cited paragraph text"
                 )
+
+    # Dual-paper input revision: every independent paper with text must contribute nodes and metadata.
+    expected_sources = {
+        str(rec.get("source_id")) for rec in paras.values()
+        if isinstance(rec, dict) and rec.get("source_id")
+    }
+    if len(expected_sources) >= 2:
+        missing_node_sources = sorted(expected_sources - kg_source_ids)
+        if missing_node_sources:
+            errors.append(f"missing_independent_paper_coverage: no substantive nodes for source_id(s) {missing_node_sources}")
+        metadata_sources = {str(p.get("source_id") or p.get("paper_id")) for p in papers}
+        missing_metadata = sorted(expected_sources - metadata_sources)
+        if missing_metadata:
+            errors.append(f"missing_independent_paper_metadata: papers[] lacks source_id(s) {missing_metadata}")
 
     # 3. Closed-world edges, zero self-loops, weight floor & provenance
     for idx, e in enumerate(edges, start=1):
@@ -1548,7 +1705,6 @@ def audit_kg(corpus: dict[str, Any], kg_raw: dict[str, Any], case_doc: dict[str,
             has_merge = any(str(d.get("decision") or "").strip().lower() in MERGE_DECISIONS for d in decisions)
             has_non_merge = any(
                 str(d.get("decision") or "").strip().lower() in NON_MERGE_DECISIONS
-                or bool(d.get("condition_difference") or d.get("condition_differences"))
                 for d in decisions
             )
             if not has_merge:
@@ -1556,10 +1712,31 @@ def audit_kg(corpus: dict[str, Any], kg_raw: dict[str, Any], case_doc: dict[str,
             if not has_non_merge:
                 errors.append("missing_do_not_merge_alignment_decision: multi-paper alignment_decisions must document explicit do_not_merge / condition-difference decision(s).")
 
-    # 5. Executed queries check (>= 3)
+    # 5. Executed queries: >=3 unique, typed, status-bearing records with real payloads.
     queries = kg.get("queries") or []
     if len(queries) < 3:
         errors.append(f"insufficient_queries: expected >=3 executed queries, found {len(queries)}")
+    seen_query_ids: set[str] = set()
+    for idx, q in enumerate(queries, start=1):
+        qid = str(q.get("query_id") or f"query_{idx}")
+        qtype = str(q.get("type") or "")
+        status = str(q.get("status") or "")
+        if qid in seen_query_ids:
+            errors.append(f"duplicate_query_id: {qid}")
+        seen_query_ids.add(qid)
+        if qtype not in {"compare", "path", "neighborhood", "verify_relation", "alias"}:
+            errors.append(f"invalid_query_type: {qid} has {qtype!r}")
+        if status not in {"answered", "resolved", "supported", "ambiguous", "indeterminate", "contradicted"}:
+            errors.append(f"missing_or_invalid_query_status: {qid} has {status!r}")
+        if status in {"answered", "resolved", "supported", "contradicted"}:
+            payload = bool(
+                q.get("evidence_quotes") or q.get("nodes") or q.get("path_edges")
+                or q.get("by_paper") or q.get("supporting_edges") or q.get("contradicting_edges")
+            )
+            if not payload:
+                errors.append(f"empty_executed_query_payload: {qid} reports {status} without subgraph/evidence")
+    if len(seen_query_ids) < 3:
+        errors.append("insufficient_unique_queries: at least 3 distinct query_id values are required")
 
     # 6. Case output_contract quick check (checks original root result.json as well as unwrapped KG)
     if case_doc:
@@ -1578,10 +1755,21 @@ def audit_kg(corpus: dict[str, Any], kg_raw: dict[str, Any], case_doc: dict[str,
     }
 
 
+@contextlib.contextmanager
+def selftest_tempdir():
+    """Create a normal writable directory (avoids restrictive TemporaryDirectory ACLs on Windows sandboxes)."""
+    path = Path(tempfile.gettempdir()) / f"kg_engine_v5_selftest_{os.getpid()}"
+    path.mkdir(parents=True, exist_ok=False)
+    try:
+        yield path
+    finally:
+        shutil.rmtree(path, ignore_errors=True)
+
+
 def run_self_test() -> int:
-    """Comprehensive V4 self-test: ingestion, direct result.json unwrapping, smart mention grounding,
+    """Comprehensive V5 self-test: ingestion, direct result.json unwrapping, smart mention grounding,
     query --auto (>=4 real queries), ambiguous alias, DOI/PDF/self-loop adversarial catches & GraphML."""
-    with tempfile.TemporaryDirectory() as tmp:
+    with selftest_tempdir() as tmp:
         tdir = Path(tmp)
 
         # 1. Multi-paper heterogeneous corpus ingestion
@@ -1661,6 +1849,13 @@ def run_self_test() -> int:
         assert corpus["papers"]["secondary"]["doi"] == "10.1000/p2-real"
         assert corpus["locator_type"] == "jats_paragraph_id" and corpus["has_pdf_pages"] is False
         assert len(corpus["duplicate_format_groups"]) >= 1
+        shared = corpus["shared_entity_candidates"]
+        assert shared and all(c["decision"] == "candidate" and c["auto_merge"] is False for c in shared)
+        mass = next((c for c in shared if c["normalized_key"] == "massactivity"), None)
+        assert mass and mass["source_ids"] == ["primary", "secondary"], shared
+        assert all(len(c["evidence"]) == c["paper_count"] for c in shared)
+        candidate_md = render_shared_candidate_markdown(corpus)
+        assert "No candidate is automatically merged" in candidate_md and "mass activity" in candidate_md.lower()
 
         md_dir = tdir / "md_only"
         md_dir.mkdir()
@@ -1795,7 +1990,27 @@ def run_self_test() -> int:
     rep_pdf = audit_kg(corpus, bad_pdf)
     assert not rep_pdf["passed"] and any("fabricated_pdf_page" in e for e in rep_pdf["errors"]), rep_pdf
 
-    # 9. Adversarial: Same-paper multi-format fake merge + self-loop + missing do_not_merge
+    # 9. JATS p1/p2 are legal when present; page_1 and paraphrased quotes are not.
+    legal_pids_corpus = json.loads(json.dumps(corpus))
+    legal_pids_corpus["paragraphs"]["primary::p1"] = dict(legal_pids_corpus["paragraphs"]["primary::sec1_p1"], paragraph_id="p1")
+    legal_pids_corpus["paragraphs"]["secondary::p2"] = dict(legal_pids_corpus["paragraphs"]["secondary::sec2_p3"], paragraph_id="p2")
+    legal_pids = json.loads(json.dumps(wrapped_result_json))
+    legal_pids["knowledge_graph"]["entities"][0]["evidence"][0]["paragraph_id"] = "p1"
+    legal_pids["knowledge_graph"]["entities"][2]["evidence"][0]["paragraph_id"] = "p2"
+    rep_legal_pids = audit_kg(legal_pids_corpus, legal_pids)
+    assert rep_legal_pids["passed"], f"Real JATS p1/p2 must not be treated as PDF pages: {rep_legal_pids}"
+
+    fake_pid = json.loads(json.dumps(wrapped_result_json))
+    fake_pid["knowledge_graph"]["entities"][0]["evidence"][0]["paragraph_id"] = "page_1"
+    rep_fake_pid = audit_kg(corpus, fake_pid)
+    assert not rep_fake_pid["passed"] and any("fabricated_pdf_page" in e for e in rep_fake_pid["errors"])
+
+    paraphrase = json.loads(json.dumps(wrapped_result_json))
+    paraphrase["knowledge_graph"]["entities"][0]["evidence"][0]["quote"] = "A cobalt platinum catalyst showed excellent normalized activity"
+    rep_paraphrase = audit_kg(corpus, paraphrase)
+    assert not rep_paraphrase["passed"] and any("quote_not_verbatim" in e for e in rep_paraphrase["errors"])
+
+    # 10. Same-paper multi-format fake merge + self-loop + missing do_not_merge
     bad_misc = json.loads(json.dumps(wrapped_result_json))
     bad_misc["knowledge_graph"]["relations"].append({
         "id": "e_self", "from": "n1", "to": "n1", "predicate": "compares",
@@ -1810,17 +2025,49 @@ def run_self_test() -> int:
     assert any("same_paper_duplicate_format_claimed_as_cross_paper" in e for e in rep_misc["errors"])
     assert any("missing_do_not_merge_alignment_decision" in e for e in rep_misc["errors"])
 
-    print("kg_engine.py V4 self-test PASSED (all 9 positive, auto-query, smart-mention & adversarial checks verified)")
+    # 11. Alignment condition text is not a decision; placeholder queries are not executions.
+    condition_only = json.loads(json.dumps(wrapped_result_json))
+    condition_only["alignments"][1] = {"node_a": "n1", "node_b": "n3", "condition_difference": "different electrolytes"}
+    rep_condition_only = audit_kg(corpus, condition_only)
+    assert any("missing_do_not_merge_alignment_decision" in e for e in rep_condition_only["errors"])
+
+    missing_secondary = json.loads(json.dumps(wrapped_result_json))
+    missing_secondary["papers"] = missing_secondary["papers"][:1]
+    missing_secondary["knowledge_graph"]["entities"] = [
+        n for n in missing_secondary["knowledge_graph"]["entities"] if n["id"] in {"n1", "n2", "n4"}
+    ]
+    missing_secondary["knowledge_graph"]["entities"][1]["evidence"] = missing_secondary["knowledge_graph"]["entities"][1]["evidence"][:1]
+    missing_secondary["knowledge_graph"]["relations"] = [
+        e for e in missing_secondary["knowledge_graph"]["relations"] if e["id"] in {"e1", "e3"}
+    ]
+    rep_missing_secondary = audit_kg(corpus, missing_secondary)
+    assert any("missing_independent_paper_coverage" in e for e in rep_missing_secondary["errors"])
+    assert any("missing_independent_paper_metadata" in e for e in rep_missing_secondary["errors"])
+
+    placeholder_queries = json.loads(json.dumps(wrapped_result_json))
+    placeholder_queries["query_results"] = [
+        {"query_id": "Q1", "type": "compare", "status": "answered"},
+        {"query_id": "Q1", "type": "path", "status": "answered"},
+        {"query_id": "Q3", "type": "unknown", "status": "done"},
+    ]
+    rep_placeholders = audit_kg(corpus, placeholder_queries)
+    assert not rep_placeholders["passed"]
+    assert any("empty_executed_query_payload" in e for e in rep_placeholders["errors"])
+    assert any("duplicate_query_id" in e for e in rep_placeholders["errors"])
+    assert any("invalid_query_type" in e for e in rep_placeholders["errors"])
+
+    print("kg_engine.py V5 self-test PASSED (ingest candidate table/no-auto-merge, 4 real auto queries, verbatim JATS evidence, p1/p2 regression, DOI/isolation, alignment and placeholder-query adversarial checks)")
     return 0
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="Literature Knowledge Graph engine V4 (Reading-15).")
+    ap = argparse.ArgumentParser(description="Literature Knowledge Graph engine V5 (Reading-15).")
     sub = ap.add_subparsers(dest="cmd")
 
-    p_in = sub.add_parser("ingest", help="Schema-adaptive multi-paper ingestor (JSON, JATS XML, MD/TXT fallback)")
+    p_in = sub.add_parser("ingest", help="Ingest papers and emit cross-paper shared candidates (never auto-merge)")
     p_in.add_argument("--input-dir", required=True)
     p_in.add_argument("--out", required=True)
+    p_in.add_argument("--candidates-out", help="Optional Markdown candidate table (default: shared_entity_candidates.md beside --out)")
 
     p_al = sub.add_parser("align", help="Propose conservative cross-paper alignment candidates (accepts kg.json or result.json)")
     p_al.add_argument("--kg", required=True, help="Path to standalone kg.json OR /app/output/result.json")
@@ -1851,7 +2098,13 @@ def main() -> int:
         res = ingest_corpus(Path(args.input_dir))
         Path(args.out).parent.mkdir(parents=True, exist_ok=True)
         Path(args.out).write_text(json.dumps(res, ensure_ascii=False, indent=2), encoding="utf-8")
-        print(f"Ingested {res['paper_count']} paper(s), {res['paragraph_count']} paragraphs ({res['locator_type']}).")
+        candidates_path = Path(args.candidates_out) if args.candidates_out else Path(args.out).with_name("shared_entity_candidates.md")
+        candidates_path.parent.mkdir(parents=True, exist_ok=True)
+        candidates_path.write_text(render_shared_candidate_markdown(res), encoding="utf-8")
+        print(
+            f"Ingested {res['paper_count']} paper(s), {res['paragraph_count']} paragraphs ({res['locator_type']}); "
+            f"{len(res['shared_entity_candidates'])} cross-paper candidate(s), auto_merge=false; table={candidates_path}."
+        )
         return 0
     if args.cmd == "align":
         raw_kg = json.loads(Path(args.kg).read_text(encoding="utf-8-sig"))
@@ -1871,6 +2124,13 @@ def main() -> int:
             res = execute_auto_queries(raw_kg)
         Path(args.out).parent.mkdir(parents=True, exist_ok=True)
         Path(args.out).write_text(json.dumps(res, ensure_ascii=False, indent=2), encoding="utf-8")
+        if (args.auto or not args.queries) and len(res) < 3:
+            print(json.dumps({
+                "passed": False, "error": "insufficient_auto_queries",
+                "message": "Automatic execution produced fewer than 3 real queries; add grounded nodes/edges and retry.",
+                "query_count": len(res),
+            }, ensure_ascii=False))
+            return 1
         if args.write_back and isinstance(raw_kg, dict):
             updated = _write_queries_back(raw_kg, res)
             kg_path.write_text(json.dumps(updated, ensure_ascii=False, indent=2), encoding="utf-8")

@@ -1,9 +1,9 @@
 ---
 name: writing-academic-polisher
-description: "Polish and proofread academic manuscripts (English & Chinese; plain text, Markdown, LaTeX, or JSON) under minimal-edit discipline, smart lexical-Jaccard clause-level hedge & negation migration protection, exact conservation of numbers/units/math/citations/locked glossary terms, scientific whitelist exemptions, EN+ZH AI-cliché removal, 4-register transformation playbook (journal|grant|abstract|rebuttal), mandatory sentence-level diff & meaning-preservation ledger, and Harbor output_contract verification. Trigger for academic language polishing, grammar/Chinglish fixing, or Writing-02 tasks."
+description: "Polish English/Chinese academic text, Markdown, LaTeX or JSON under minimal-edit discipline. V5 adds one-command pre-audit of lockable hedges, heuristic negation scopes, numbers/units, formulas/citations and glossary terms; retains merge-aware Jaccard clause reordering, hard invariant checks, heuristic review separation, 4 registers, sentence-level edit ledger and Harbor contract verification. Trigger for academic polishing, grammar/Chinglish fixing, or Writing-02."
 ---
 
-# Writing-02: 学术语言润色 (`writing-academic-polisher` v4.0)
+# Writing-02: 学术语言润色 (`writing-academic-polisher` v5.0)
 
 ## 1. 触发边界与四条红线 / Scope & Four Red Lines
 
@@ -35,20 +35,21 @@ description: "Polish and proofread academic manuscripts (English & Chinese; plai
 
 ## 3. 三步直达工作流 / 3-Step Direct-on-Input SOP (64 req / 900s)
 
-> **核心纪律**：先读 `/input/case.json`（确认 `case_id`、`output_contract`、目标语域与术语表）和 `task.md`，直接基于输入文件执行，避免多余中间折腾；首轮润色完毕立即写入 `/app/output/result.json` 检查点，再用 `--strict` 审计定点修复。
+> **核心纪律**：先读 `/input/case.json`（确认 `case_id`、`output_contract`、目标语域与术语表）和 `task.md`，直接基于输入文件执行；首轮润色完毕立即写入 `/app/output/result.json` 检查点，再用分级审计定点修复。硬错误才阻断，启发式审查默认 `rc=0`。
 
-### Step 1: 读契约与可选语法保护分句 / Read Contract & Optional Tokenize
-1. 读取 `/input/case.json` 与 `/input/task.md`，速览 [field_checklist.md](references/field_checklist.md) 与 [polishing_rubric_and_hedging.md](references/polishing_rubric_and_hedging.md)。
-2. 含复杂 LaTeX 公式、多章节缩写或长稿件时，先运行分句与保护标记盘点（纯短段可直接进入 Step 2）：
+### Step 1: 一步预检并锁定原意锚点 / Source-Only Pre-Audit
+1. 读取 `/input/case.json` 与 `/input/task.md`，速览 [field_checklist.md](references/field_checklist.md) 与 [polishing_rubric_and_hedging.md](references/polishing_rubric_and_hedging.md)。若输入提供术语表，整理为 `/app/work/glossary.json`（支持 `{"locked": [...], "banned": {"bad": "good"}}` 或 `entries[]`）。
+2. 从**原文**一步生成预检锁清单；无术语表时省略 `--glossary`：
 ```bash
-python3 -B /skills/weekly-skill/scripts/polish_auditor.py tokenize \
+python3 -B /skills/weekly-skill/scripts/polish_auditor.py pre-audit \
   --input /input/<manuscript> \
-  --out /app/work/tokenized.json
+  --glossary /app/work/glossary.json \
+  --out /app/work/pre_audit.json
 ```
-若输入提供术语表（用户锁定术语永远优先于词频），整理为 `/app/work/glossary.json`（支持 `{"locked": [...], "banned": {"bad": "good"}}` 或 `entries[]`）。
+使用报告内 `sentences` 的 `S001...` 作为台账 ID，逐项锁定 `hedges`、`strong_claims`、`scope_markers`、`negations`（含启发式 `scope_window`）、`numeric_units`、`formulas`、`citations`、`cross_references`、`code_urls` 与 `locked_terms`。预检仅 `ADVISORY_ONLY`，不评价原文质量；语义作用域始终 `NEEDS-LLM`。旧 `tokenize` 仅保留作独立兼容入口。
 
 ### Step 2: 最小编辑润色与强制修订台账 / Minimal-Edit Polish + Mandatory Edit Ledger
-依据 §2 四语域转换手册与 [polishing_rubric_and_hedging.md](references/polishing_rubric_and_hedging.md)（8 类封闭标签：`grammar`, `syntax`, `collocation`, `terminology`, `register`, `conciseness`, `chinglish_fix`, `punctuation`，无改动标 `none`；六级双语确定性阶梯）完成润色并同时落盘：
+依据预检锁清单、§2 四语域转换手册与 [polishing_rubric_and_hedging.md](references/polishing_rubric_and_hedging.md)（8 类封闭标签：`grammar`, `syntax`, `collocation`, `terminology`, `register`, `conciseness`, `chinglish_fix`, `punctuation`，无改动标 `none`；六级双语确定性阶梯）完成润色并同时落盘：
 1. **完整可编辑润色稿**：写入 `/app/output/polished_manuscript.<ext>`（及 `/app/output/result.json` 对应契约字段）。
 2. **强制逐句修订与原意守恒台账**：写入 `/app/output/revision_table.md` 与 `/app/output/result.json`（JSON 数组 `revision_table`），每条必须包含全部 7 列：
 
@@ -66,7 +67,6 @@ python3 -B /skills/weekly-skill/scripts/polish_auditor.py audit \
   --revised /app/output/result.json \
   --glossary /app/work/glossary.json \
   --register journal \
-  --strict \
   --case /input/case.json \
   --report /app/work/audit_report.json
 
@@ -76,7 +76,7 @@ python3 -B /skills/weekly-skill/scripts/verify_contract.py \
 ```
 *(若待审润色稿为独立 `.md`/`.tex`/`.txt`，也可传 `--revised /app/output/polished_manuscript.md --revisions /app/work/revisions.json --result /app/output/result.json`。)*
 
-- `--strict` 退出码语义：`0` = 零错误且零警告；`1` = 硬错误（数值/单位/引文/公式/否定漂移、对齐分句限定词/否定词迁移、违禁术语、契约缺字段）；`2` = 需复核警告（`REVIEW_REQUIRED` 模糊分句增减、AI 套话、语域违规、过度改写、台账缺字段）。
+- 分级退出码：默认 `0` = 无硬错误（可有待审警告），`1` = 数值/单位/引文/公式/否定漂移、对齐分句限定/否定迁移、违禁术语或契约缺字段；仅显式 `--strict` 时，AI 套话、语域、过度改写、模糊拆合句或台账缺字段等启发式警告返回 `2`。合法从句前置/后置与高重叠合句先聚合核对，不因重排本身报错。
 - **认知分工**：脚本始终返回 `"meaning_check": "NEEDS-LLM"`；Agent 必须亲自复核每一条 `REVIEW_REQUIRED` 与涉及因果/限定/语态的改动，并修清全部错误与可消除警告后再通过 `verify_contract.py`。
 
 ---
@@ -85,7 +85,7 @@ python3 -B /skills/weekly-skill/scripts/verify_contract.py \
 
 - **必交产物**：`/app/output/result.json`（精确 `case_id` + 全 `output_contract` 字段 + 诚实 `status` / `sources` / `uncertainty` / `change_records`）、`/app/output/polished_manuscript.<ext>`、`/app/output/revision_table.md`。
 - **随附脚本与参考**：
-  - `scripts/polish_auditor.py`：零依赖 Python 3 语法保护分句器与智能 Jaccard 分句对齐、直接文本/JSON 读取、守恒校验、科学白名单、AI 套话与四语域 `--strict` 审计器（`--self-test`）。
+  - `scripts/polish_auditor.py`：零依赖 `pre-audit` 锁清单、兼容 `tokenize`、高重叠拆合句 + Jaccard 重排对齐、直接文本/JSON 审计、守恒校验、科学白名单与四语域分级门禁（`--self-test`）。
   - `scripts/verify_contract.py`：递归校验 `/app/output/result.json` 与 `/input/case.json` 契约一致（`--self-test`）。
   - `references/field_checklist.md`：分句前置 vs 真迁移、科学白名单与 `--strict` 门禁现场核对卡。
   - `references/polishing_rubric_and_hedging.md`：8 类修改标签、六级双语确定性阶梯、文体矩阵与术语规范。

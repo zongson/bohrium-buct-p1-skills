@@ -1,6 +1,6 @@
-# Nanopublication Schema, Controlled Ontology Vocabulary & 2-Tier Quality Rubrics (v4.0)
+# Nanopublication Schema, Controlled Ontology Vocabulary & 2-Tier Quality Rubrics (v5.0)
 
-This reference defines the normative data contract, direct-on-output claim loading, controlled ontology predicate vocabulary (`ro:`, `biolink:`, `cito:`, `sio:`, `schema:`), strict curator/author isolation rules, resilient quote grounding, 2-tier severity model, and 4-named-graph TriG invariants used by `reading-nanopublication` v4.0 and `scripts/nanopub_toolkit.py`.
+This reference defines the normative data contract, direct-on-output claim loading, controlled ontology predicate vocabulary (`ro:`, `biolink:`, `cito:`, `sio:`, `schema:`), strict curator/author isolation rules, resilient quote grounding, 2-tier severity model, and 4-named-graph TriG invariants used by `reading-nanopublication` v5.0 and `scripts/nanopub_toolkit.py`.
 
 ---
 
@@ -96,10 +96,10 @@ All short predicate keys below compile deterministically to declared ontology CU
 
 ---
 
-## 4. Resilient Quote Grounding & 2-Tier Severity Rules (V4)
+## 4. Resilient Quote Grounding & 2-Tier Severity Rules (V5)
 
-1. **Hyphenation / Greek / Linearized-Math Resilient Quote Grounding**: Before checking verbatim grounding against `--source` (single file or `/input` directory), `nanopub_toolkit.py` repairs line-end hyphenation (`photo-\ncatalyst` → `photocatalyst`), normalizes Unicode dashes/quotes, Greek letters (`α↔alpha`, `β↔beta`, `μ↔mu`), subscripts/superscripts (`CO₂↔CO2`, `cm⁻²↔cm^-2`), and whitespace, falling back to `>= 80%` normalized token overlap. Truly fabricated quotes (`< 80%`) fail with `evidence_quote_grounding_failed` and are isolated into `rejected_claims[]`.
+1. **Hyphenation / Greek / Linearized-Math Resilient Quote Grounding**: Before checking verbatim grounding against `--source` (single file or `/input` directory), `nanopub_toolkit.py` repairs line-end hyphenation (`photo-\ncatalyst` → `photocatalyst`), normalizes Unicode dashes/quotes, Greek letters (`α↔alpha`, `β↔beta`, `μ↔mu`), subscripts/superscripts (`CO₂↔CO2`, `cm⁻²↔cm^-2`), and whitespace, falling back to `>= 80%` normalized token overlap. V5 additionally requires numeric-token conservation on the fuzzy path, so changing `120` to `210` cannot pass merely through lexical similarity. Truly ungrounded quotes fail with `evidence_quote_grounding_failed` and are isolated into `rejected_claims[]`.
 2. **2-Tier Severity**:
    - **`WARNING` (non-blocking — claim remains valid and exports cleanly)**: `compound_assertion_warning` (multi-clause connectors, semicolons, coordinated finite verbs, length > 280), missing optional `conditions`, duplicate semantic hash, polarity contradiction notice.
-   - **`ERROR` (claim isolated into `rejected_claims[]`, valid claims still export)**: `curator_author_conflation`, `provenance_pubinfo_role_leak`, `uncontrolled_predicate`, `evidence_quote_grounding_failed`, missing core fields, or TriG syntax/prefix failure in `audit-trig`.
-3. **Automatic TriG Syntax & Prefix Audit**: Every `export` / `build` run automatically executes `audit-trig` verifying balanced `{}` braces, 4 non-empty named graphs per Nanopublication, declared `@prefix` for every CURIE, valid IRI/literal escaping, and optional `rdflib` parse verification.
+   - **`ERROR` (claim isolated into `rejected_claims[]`, valid claims still export)**: `curator_author_conflation`, `provenance_pubinfo_role_leak`, `uncontrolled_predicate`, `evidence_quote_grounding_failed`, missing core fields/concrete locator, invalid `xsd:dateTime`, or serialization audit failure.
+3. **Automatic TriG & JSON-LD Audits**: Every `export` / `build` verifies balanced `{}` braces, four non-empty pairwise-distinct named graphs per Nanopublication, exact shared-base graph IDs and subject anchors, declared `@prefix` mappings, valid IRI/literal escaping, and optional `rdflib` TriG parsing. JSON-LD 1.1 uses `@id` + `@graph` for the same four graphs and is checked for Head links, roles and typed creation time. Structured condition mappings are sorted and preserved as `key=value` literals.

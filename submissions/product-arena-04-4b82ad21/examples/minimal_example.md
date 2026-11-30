@@ -1,13 +1,15 @@
-# Minimal Invocation Example — Writing-08 (`writing-intro-related-work` v4.0)
+# Minimal Invocation Example — Writing-08 (`writing-intro-related-work` v5.0)
 
 > **示例说明（Synthetic Example — 非正式评测答案）**：以下为最小合成样例，展示 3 条核心命令、三表证据脊梁、Direct-on-Output `result.json` 读取与 2 级严控审计（`HARD_ERROR` vs `ADVISORY_WARN`），不冒充正式评测答案。
 
 ## 1. Three-Command Invocation Pipeline
 
 ```bash
-# Step 1: Build verified citation registry & taxonomy skeleton
+# Step 1: Build citation registry + automatic 3-table Markdown work skeleton
 python3 /skills/weekly-skill/scripts/intro_rw_auditor.py build-matrix \
   --input-dir /input --out /app/work/corpus_matrix.json
+# Default companion output: /app/work/corpus_matrix.md
+# Optional override: --out-md /app/work/synthesis_skeleton.md
 
 # Step 2: Run 2-tier audit directly on /app/output/result.json with safe --final-out guard
 python3 /skills/weekly-skill/scripts/intro_rw_auditor.py audit \
@@ -28,22 +30,22 @@ python3 /skills/weekly-skill/scripts/verify_contract.py \
 ```markdown
 ### Multi-Dimensional Related Work Comparison Matrix
 
-| Theme/Axis | Representative Works | Core Assumption | Strength | Concrete Limitation |
-|---|---|---|---|---|
-| Classical Force Fields | [@chen2022] | Fixed partial charges | Linear O(N) scaling (>1,000 atoms) | Omits interfacial electronic polarization |
-| Direct Ab Initio DFT | [@wang2023] | Explicit Kohn-Sham electrons | Sub-meV polarization fidelity | O(N^3) scaling limits slabs to <200 atoms |
+| Theme / Method Route | Representative Works | Problem / Core Assumption | Data / Evaluation | Strength / Trade-off | Concrete Limitation | Evidence Source |
+|---|---|---|---|---|---|---|
+| Classical Force Fields | [@chen2022] | Fixed partial charges | Large interface cells | Linear O(N) scaling; simplified electronic response | Omits interfacial electronic polarization | `refs.bib` |
+| Direct Ab Initio DFT | [@wang2023] | Explicit Kohn-Sham electrons | Small reference cells | High fidelity; expensive scaling | O(N^3) scaling limits slabs to <200 atoms | `refs.bib` |
 
 ### Evidence-Derived Research Gap Table
 
-| Gap ID | Derived From Cited Limitations | Applicability Boundary | Why Unresolved |
-|---|---|---|---|
-| GAP1 | [@chen2022; @wang2023] | Aqueous metal-electrolyte interfaces at 300 K under 0–1.5 V SHE | No evaluated potential jointly achieves electronic polarization fidelity and >500-atom scaling |
+| Gap ID | Cited Limitation Evidence | Evidence Citations | Derived Gap (Author Synthesis) | Applicability Boundary | Why Unresolved / Verification |
+|---|---|---|---|---|---|
+| GAP1 | Classical potentials omit polarization; direct DFT has prohibitive scaling | [@chen2022; @wang2023] | Within this corpus, joint polarization fidelity and large-scale evaluation remain unaddressed | Aqueous metal-electrolyte interfaces at 300 K under 0–1.5 V SHE | Verify that the cited evaluations do not already cover this combined setting |
 
 ### 1-to-1 Contribution-to-Manuscript Anchor Matrix
 
-| Contribution | Concrete Claim | Manuscript Section/Method/Table/Fig | Scope Boundary |
-|---|---|---|---|
-| C1 | Charge-equilibrated equivariant potential validated on 600-atom slabs | Section 3.1, Table 1, Fig. 2 | Validated on non-reactive double-layer capacitance; reactive PCET is out of scope |
+| Contribution ID | Actual Method / Result Claim (Author Work Only) | Manuscript Section / Method Anchor | Figure / Table / Experiment Anchor | Scope Boundary | Verification |
+|---|---|---|---|---|---|
+| C1 | Charge-equilibrated equivariant potential validated on 600-atom slabs | Section 3.1 | Table 1, Fig. 2 | Non-reactive double-layer capacitance; reactive PCET is out of scope | Confirm claim and result against each author anchor |
 ```
 
 ## 3. Illustrative Direct-on-Output Excerpt (`/app/output/result.json` — 示例)

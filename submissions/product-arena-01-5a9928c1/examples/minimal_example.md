@@ -1,15 +1,16 @@
-# Minimal Invocation Example — Reading-03 (`reading-academic-translator` v4.0)
+# Minimal Invocation Example — Reading-03 (`reading-academic-translator` v5.0)
 
-> **示例 — 非正式评测答案（Synthetic Example — NOT an Official Evaluation Answer）**：以下为最小合成样例，仅展示 V4 三步直达 CLI 接口（一步 `segment --out-glossary` → 直接翻译交付 → 直审 `verify --target` + `verify_contract.py`），不冒充正式评测答案。
+> **示例 — 非正式评测答案（Synthetic Example — NOT an Official Evaluation Answer）**：以下为最小合成样例，仅展示 V5 三步直达 CLI 接口（一步 `segment --out-glossary` → 直接翻译交付 → 直审 `verify --target` + `verify_contract.py`），不冒充正式评测答案。
 
-## 1. V4 3-Step Direct CLI Pipeline (Exact Parity with `SKILL.md`)
+## 1. V5 3-Step Direct CLI Pipeline (Exact Parity with `SKILL.md`)
 
 ```bash
-# Step 1: 1-command schema-adaptive segmentation + placeholder protection + initial locked glossary
+# Step 1: segmentation + collision-free placeholders + glossary + source-only preflight report
 python3 -B /skills/weekly-skill/scripts/translation_pipeline.py segment \
   --input /input/source.md \
   --out /app/work/segments.json \
-  --out-glossary /app/work/glossary_template.json
+  --out-glossary /app/work/glossary_template.json \
+  --quality-report /app/work/preflight_report.json
 
 # Step 2: Lock terminology (/app/output/glossary_locked.json) and translate directly into
 #         /app/output/bilingual_translation.md and /app/output/result.json
@@ -32,7 +33,7 @@ python3 -B /skills/weekly-skill/scripts/verify_contract.py \
 
 ```json
 {
-  "case_id": "demo-reading03-v4",
+  "case_id": "demo-reading03-v5",
   "status": "completed",
   "glossary": [
     {"source": "high-entropy oxides", "aliases": ["HEOs"], "target": "高熵氧化物", "lock": true, "first_anchor": "P002"},
