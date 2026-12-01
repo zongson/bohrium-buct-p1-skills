@@ -1,52 +1,42 @@
-# Writing-13 V5：LaTeX 构建最小调用示例
+# 最小调用示例（合成示例，非正式赛题）
 
-> 合成示例，非正式评测答案。
+> 以下路径、命令与 JSON 均为合成演示，仅说明调用接口。
 
-```bash
-# 1. 环境与主文件探测；从零写作前可以完全省略 --project-root。
-python3 /skills/weekly-skill/scripts/latex_build_and_audit.py probe \
-  --project-root /app/work/project --out /app/work/probe.json
-
-# 2. 静态预检（自动发现主文件；有歧义时显式 --tex）。
-python3 /skills/weekly-skill/scripts/latex_build_and_audit.py static-audit \
-  --project-root /app/work/project --out /app/work/static_audit.json
-
-# 3. 隔离多遍构建 + PDF 字体/bbox/Overfull/PNG 审计。
-python3 /skills/weekly-skill/scripts/latex_build_and_audit.py build \
-  --project-root /app/work/project --out-dir /app/output \
-  --preview-dir /app/output/previews --report /app/work/build_report.json
-
-# 按需独立复查既有 PDF；正常流程不需要额外执行。
-python3 /skills/weekly-skill/scripts/latex_build_and_audit.py pdf-audit \
-  --pdf /app/output/main.pdf --log /app/output/main.log \
-  --preview-dir /app/output/previews --render-previews \
-  --report /app/work/pdf_audit.json
-
-# 4. 最终契约校验。
-python3 /skills/weekly-skill/scripts/verify_contract.py \
-  /input/case.json /app/output/result.json
+## 1. 合成输入
+```text
+/input/case.json            # case_id 与 output_contract
+/input/task.md              # 修复报错并生成可复现 PDF
+/input/manuscript/paper.tex
+/input/manuscript/refs.bib
 ```
 
-构建返回 `passed=true/status=converged` 只代表严格构建门禁已通过；`pdf_audit.passed=true` 只代表已执行的字体/bbox/Overfull/PNG 技术检查未发现问题。两者都不能替代 Agent 看图和核对科学语义。
-
-示例结构：
-
+## 2. 探测工程与环境
+```bash
+python -B scripts/tex_helper.py inspect --dir /input/manuscript
+```
+示意输出（节选）：
 ```json
 {
-  "passed": true,
-  "status": "converged",
-  "converged": true,
-  "last_tex_returncode": 0,
-  "blocking_reasons": [],
-  "pdf_created": true,
-  "pdf_audit": {
-    "status": "completed",
-    "passed": true,
-    "font_check": {"status": "completed", "unembedded_fonts": [], "type3_fonts": []},
-    "text_bbox_check": {"status": "completed", "out_of_page_word_count": 0},
-    "preview_check": {"status": "inspected", "usable": true}
-  }
+  "main_candidates": ["paper.tex"],
+  "recommended_engine": "pdflatex",
+  "env_issues": [{"file": "paper.tex", "line": 42, "issue": "unclosed \\begin{align}"}],
+  "undefined_refs": ["tab:metrics"],
+  "missing_citations": ["smith2024"]
 }
 ```
 
-即使 `out_of_page_word_count=0`，仍要检查 Overfull 和渲染图；完全离页文字可能不会返回词框。
+## 3. 多遍编译与契约终检
+```bash
+python -B scripts/tex_helper.py build --tex /app/output/paper.tex --out-dir /app/output --engine auto
+python -B scripts/verify_contract.py /input/case.json /app/output/result.json
+```
+示意 `result.json`（合成示例）：
+```json
+{
+  "case_id": "demo-latex-001",
+  "status": "completed",
+  "deliverables": {"tex": "/app/output/paper.tex", "pdf": "/app/output/paper.pdf", "previews": ["/app/output/paper_page-1.png"]},
+  "reproducibility": {"engine": "pdflatex", "passes": 4},
+  "uncertainty": ["示例：若需期刊模板，需补充官方 .cls 后复核"]
+}
+```

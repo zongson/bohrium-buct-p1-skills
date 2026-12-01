@@ -1,89 +1,44 @@
-# Reading-01 V5：Minimal PDF Parsing Invocation Example
+# 最小调用示例（SYNTHETIC EXAMPLE — 非正式案例）
 
-> **示例 — 非正式评测答案（Synthetic Example — NOT an Official Evaluation Answer）**：以下为用于演示 V5 三步契约优先流程、逐页覆盖率对账与可选 `--structure` 校验的最小合成样例，不代表任何正式评测案例答案。
+> 合成示意，仅演示接口，非正式测试案例与答案。
 
-## 1. Synthetic Input (`/input/case.json`)
-
-```json
-{
-  "case_id": "demo-reading01-v5",
-  "input_files": ["demo_2col_booktabs.pdf"],
-  "output_contract": {
-    "type": "object",
-    "required": ["case_id", "status", "sections", "tables", "equations", "sources", "uncertainty", "change_records"],
-    "properties": {
-      "status": {"type": "string", "enum": ["completed", "partial", "unverifiable", "refused"]}
-    }
-  }
-}
-```
-
-## 2. V5 Three-Step Invocation
-
+## 1. 版面提取
 ```bash
-# Step 1: Probe runtime backends & per-page health
-python3 -B /skills/weekly-skill/scripts/pdf_parser_toolkit.py probe \
-  --input /input/demo_2col_booktabs.pdf \
-  --out /app/work/probe.json
-
-# Step 2: Parse with auto OCR routing, safer marginalia filter & page coverage reconciliation
-python3 -B /skills/weekly-skill/scripts/pdf_parser_toolkit.py parse \
-  --input /input/demo_2col_booktabs.pdf \
-  --mode auto \
-  --out-json /app/work/document_structure.json \
-  --out-md /app/output/parsed_document.md
-# 同一命令默认额外生成 /app/work/layout_quality_report.md；
-# 含逐页覆盖、低覆盖、跨页表和公式/字体/几何异常。
-
-# Step 2b: Render ONLY flagged suspect pages (low_coverage_pages / continues_prev / OCR pages)
-python3 -B /skills/weekly-skill/scripts/pdf_parser_toolkit.py render \
-  --input /input/demo_2col_booktabs.pdf \
-  --pages 3 \
-  --dpi 180 \
-  --out-dir /app/work/pages
-
-# Step 3: Dual deterministic verification (--structure optional)
-python3 -B /skills/weekly-skill/scripts/validate_output.py \
-  --case /input/case.json \
-  --result /app/output/result.json \
-  --structure /app/work/document_structure.json \
-  --report /app/work/audit_report.json
-
-python3 -B /skills/weekly-skill/scripts/verify_contract.py \
-  /input/case.json \
-  /app/output/result.json
+python -B scripts/pdf_helper.py extract --input /app/work/demo/synth.pdf --out-dir /app/work/pdf_parsed
 ```
 
-*(When a case specifies custom parsed fields in `output_contract` without requiring `document_structure.json`, omit `--structure`: `python3 -B /skills/weekly-skill/scripts/validate_output.py --case /input/case.json --result /app/output/result.json`.)*
+## 2. `reading_order.md` 示意
+```markdown
+# synth.pdf
+- backend: `pymupdf` | pages: 2 | status: `partial`
 
-## 3. Illustrative Output (`/app/output/result.json` — 示例 — 非正式评测答案)
+## Page 1 (`two_column` | `ok`)
+<!-- [HEADER p.1] Synthetic Journal Vol. 1 -->
+[p.1 b.1] Layout-Aware Scientific PDF Parsing
+[p.1 b.2] Abstract — Evaluates column order (α = 0.05, Eq. 1).
+[p.1 t.1]
+| Method | F1 (%) |
+| --- | --- |
+| Baseline | 81.2 |
+| LayoutSort | 94.6 |
 
+## Page 2 (`single_column` | `partial`)
+> [DIAGNOSTIC] flags=['scan_suspected'] png=/app/work/pdf_parsed/pages_png/page_002.png
+```
+
+## 3. `/app/output/result.json` 示意
 ```json
 {
-  "case_id": "demo-reading01-v5",
-  "status": "completed",
-  "sections": [
-    {"section_id": "sec_1", "level": 2, "number": "1", "title": "Introduction", "page": 1, "block_id": "p1_b02"}
-  ],
-  "tables": [
-    {
-      "table_id": "t_p1_1",
-      "page": 1,
-      "bbox": [60.0, 198.0, 520.0, 287.0],
-      "extraction_method": "booktabs_vector",
-      "headers": ["Catalyst", "Yield (%)", "TOF (h^-1)"],
-      "rows": [["Pt/C", "84.2", "12.1"], ["Ru/TiO2", "91.6", "18.4"]],
-      "continues_prev": false
-    }
-  ],
-  "equations": [
-    {"eq_id": "eq_1", "page": 1, "bbox": [72.0, 310.0, 280.0, 336.0], "number": "(1)", "raw_text": "k = A * exp(-E_a / (R*T)) (1)", "latex_balanced": true}
-  ],
-  "sources": [{"file": "demo_2col_booktabs.pdf", "pages_parsed": [1, 2, 3], "backend": "pymupdf", "ocr_pages": [3]}],
-  "uncertainty": [],
-  "change_records": [
-    {"action": "isolated_header", "page": 1, "reason": "top_band_running_header"},
-    {"action": "coverage_verified", "page": 3, "reason": "visually_confirmed_recovered_fallback_footnote_via_render"}
-  ]
+  "case_id": "synth-demo-01",
+  "status": "partial",
+  "title": {"text": "Layout-Aware Scientific PDF Parsing", "anchor": "[p.1 b.1]"},
+  "tables": [{"id": "Table 1", "anchor": "[p.1 t.1]", "rows": [["Method", "F1 (%)"], ["LayoutSort", "94.6"]]}],
+  "uncertainty": ["Page 2 scan_suspected; PNG: /app/work/pdf_parsed/pages_png/page_002.png"]
 }
+```
+
+## 4. 核验
+```bash
+python -B scripts/pdf_helper.py audit --result /app/output/result.json --parsed /app/work/pdf_parsed/pages.json
+python -B scripts/verify_contract.py /input/case.json /app/output/result.json
 ```

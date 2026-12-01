@@ -1,9 +1,28 @@
-# 边界现场核对卡 — Writing-02（学术语言润色 V4）
+# Field Checklist — 学术润色速查
 
-| 常见高危失分陷阱（虚构示意） | 脚本自动判定（`polish_auditor.py audit --strict`） | Agent 必须完成的语义裁定 |
-|---|---|---|
-| **合法句法从句前置 vs 真跨分句迁移**：<br>① 合法重排：`Although X may reduce Y, Z stayed stable.` → `Z remained stable, although X may reduce Y.`<br>② 真迁移：`Method A may improve yield; Method B did not change selectivity.` → `Method A improves yield; Method B may not change selectivity.` | 先用**去停用词/去限定词的内容词 Jaccard 重叠**对齐原句与润色句分句：<br>• ① 对齐后各自限定/否定均守恒 → **放行（0 误报，记入 `reordered_clauses_preserved`）**。<br>• ② `Method A` 对齐 `Method A` 却丢 `may`、`Method B` 凭空多 `may` → **硬报错 `ERROR: clause_hedge_migration`（退出码 `1`）**。<br>• 若合句/拆句导致分句数变化 → 报 **`REVIEW_REQUIRED` 警告（退出码 `2`）** 而非误杀。 | 逐分句核对每个科学主张的限定强度、因果/相关边界与否定作用域；凡触发 `REVIEW_REQUIRED` 必须人工逐句确认未漂移。 |
-| **否定丢失或数值/单位/引文篡改**：`did not reduce` → `reduced`、`350 °C` → `350 K`、`12.5%` → `15.0%`、漏 `[1, 2]`/`\cite{}` 或 `Fig. 2`。 | 报 `ERROR: negation_drift` / `unit_drift` / `invariant_drift_*`（退出码 `1`）。 | 100% 原样保留数值、正负号、单位、公式、引文编号与图表指向；修完重跑直至 `error_count == 0`。 |
-| **科学白名单词被误杀**：中文 `绝对误差为 0.02 K`、`绝对温度`、`统计显著性 (p < 0.05)` 或英文 `absolute error`、`statistical significance`。 | 内置科学白名单自动豁免科技术语，不产生误报；仅拦截真正新增的绝对化夸大词（如 `绝对成立`、`proves that`、`universally`）。 | 区分统计显著性（配 `p` 值）与宣传性形容词，切勿把正当科学术语改成含糊表述。 |
-| **EN/ZH AI 宣传套话与四语域违规**：新增 `delve`、`tapestry`、`groundbreaking`、`毋庸置疑`、`里程碑式`；`journal` 中出现 `don't`/`a lot of`；`grant` 把拟定目标夸大为已证实结论；`rebuttal` 出现 `misunderstood`/`obviously`。 | 按 `--register journal\|grant\|abstract\|rebuttal`（兼容 `response`）检出 AI 套话、语域违规、字数越界与过度重写；`--strict` 下返回退出码 `2`。 | 恪守最小编辑原则；清零新增 AI 套话与语域违规词，按四语域规范完成表达升级。 |
-| **直接传入 `result.json` 漏台账字段或契约缺项**：仅交付润色片段或修订台账缺 7 必填列（`sent_id`, `original`, `revised`, `category`, `meaning_preserved`, `rationale`, `human_confirm`）。 | `audit --revised /app/output/result.json` 自动抽取润色稿与 `revision_table` 校验完整性；`verify_contract.py` 递归核验 `case_id` 与全契约字段。 | 脚本固定输出 `meaning_check: "NEEDS-LLM"`；对存在语义歧义或术语表冲突的句子设 `human_confirm: true` 并写入 `uncertainty`。 |
+## 1. 修改类型（`change_type`）
+- `grammar`：语法、主谓一致、时态语态、冠词介词与病句。
+- `terminology`：术语统一、中英对齐、缩写 `Full (ABBR)`、大小写与连字符。
+- `academic_tone`：贴合论文/摘要/基金/回复语域，去口语与宣传语。
+- `conciseness_flow`：去直译腔与冗余名词化，理顺信息重心。
+- `punctuation_format`：标点与 Markdown/LaTeX 排版规范。
+- `flag_for_human`：原稿冲突或歧义仅标注，不擅改。
+
+## 2. 限定词强度（严禁跨档）
+| 档位 | 英文示例 | 中文示例 | 禁区 |
+|---|---|---|---|
+| 弱推测 | `may`, `might`, `could` | 可能、或许、初步 | 禁升为 `prove`/`confirm` |
+| 温和推断 | `suggest`, `indicate` | 提示、倾向于、相关 | 禁将“相关”改为“导致” |
+| 审慎支持 | `support`, `partially` | 支持、部分解释 | 禁删限定条件 |
+| 强断言 | `confirm`, `prove` | 证明、证实、始终 | 有据时勿无故弱化 |
+
+## 3. 不变量保护项
+- 数值、有效位数、`p` 值、`CI`、`±` 误差、`n` 与百分比。
+- 单位（`mg/kg`、`kJ/mol`、`°C`、`μM` 等）及大小写。
+- 引用（`\cite`/`[1]`/`(Author, YYYY)`）与图表/公式号。
+- 公式（`$...$`/`$$...$$`）与 LaTeX/Markdown 标记。
+
+## 4. 歧义与异常处置
+- 数据冲突：保留原值并记入 `needs_human_review`。
+- 术语冲突/文体不明：在 `uncertainty` 明示默认策略。
+- 乱码/缺稿：交付可核验部分，`status` 标 `partial`/`unverifiable`。

@@ -1,12 +1,29 @@
-# Reading-01 V5：版式复核卡
+# 科研 PDF 解析字段与异常速查
 
-- [ ] `probe.json` 中的后端状态来自实际探测；没有 tesseract 就明确 OCR 未完成，不能将 attempted 当 applied。
-- [ ] `page_coverage` 的页码恰为 `1..page_count`，扫描页是 `null/n/a`；低覆盖页逐行查看原 `text+bbox` 和回补。
-- [ ] 标题/摘要位于双栏之前，左栏全部先于右栏；稀疏投稿日期、DOI、作者单位仍按视觉行，不因左右位置强行分栏。
-- [ ] 页眉页脚仅在 `marginalia` 中隔离；`*`、`†`、编号脚注、图/表题注、公式编号和句子的边缘续行仍可从正文追溯。
-- [ ] 开放表没有要求竖线；核对表头、负号、上下标和空单元格。严格数值空白表的规则不能作为内容正确证明。
-- [ ] 跨页组核对连续页、上页表底/本页表顶、同列数；逐页 `source_table_id/source_row/page` 必须仍在。
-- [ ] `layout_quality_report.md` 中 formula/font/geometry 三清单逐项看；PUA/CID/U+FFFD 不直接当正常正文。
-- [ ] 仅对标红页 `render --pages ...`；PNG 产生后必须真实查看才可写视觉确认。本解析命令本身没有视觉模型。
-- [ ] 按 `/input/case.json` 逐字段组装 result.json，未报告、不可判断和材料冲突分别写清；运行 `validate_output.py` 与 `verify_contract.py`。
-- [ ] 不把自检或 rc=0 解释为科学语义、视觉质量或正式评测通过；所有标红疑点和未执行检查均如实披露。
+## 1. 结构覆盖项（按原文实有提取）
+
+- **标题与作者**：标题、作者、单位、通信标记。
+- **摘要与章节**：摘要及多级编号（`1`/`1.1`/`1.1.1`），不吞并相邻段。
+- **图表题注**：逐字保留 Figure/Table 编号、题注与页码。
+- **复杂表格**：还原表头与行列；`likely_continuation` 注明跨页续表并留两页锚点。
+- **公式符号**：保留 `(1)`/`Eq. (2)`、上下标与希腊字母（`α, β, Δ, λ, μ`）。
+- **文献脚注**：逐条保留编号与原文；页眉页脚隔离在元数据。
+
+## 2. 页码与锚点
+
+- 正文：`[p.N b.M]`，对应 `pages.json` 的 `bbox` 与 `column`。
+- 表格：`[p.N t.K]`，保留 `rows` 与 `bbox`。
+- 页眉页脚：`<!-- [HEADER p.N] ... -->` / `<!-- [FOOTER p.N] ... -->`。
+
+## 3. 异常处置（禁猜测补齐）
+
+- **加密/损坏**（`encrypted`/`unreadable`）：标 `unverifiable`/`partial` 并写原因。
+- **扫描页**（`scan_suspected`）：查 `pages_png/page_NNN.png`；无 OCR 标 `partial` 并列页码与 PNG。
+- **乱码字体**（`garbled_font`，`(cid:...)`/`\ufffd`）：标不可读片段与页码，禁猜测替换。
+- **图片表/公式**：保留题注与锚点，注明无法直读并附 PNG。
+- **纯文本降级**（`text_only`）：说明无几何坐标，复核双栏边界。
+
+## 4. 交付前复核
+
+- 页码在 `1..page_count` 内，关键项可回溯 `[p.N b.M]` / `[p.N t.K]`。
+- 扫描/乱码页已如实写入 `status` 与 `uncertainty`。

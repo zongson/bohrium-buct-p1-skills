@@ -1,14 +1,26 @@
-# 边界现场核对卡 — Reading-03（v4.0 两级严重度、单位换算与跨组数值调换）
+# 文献翻译速查清单（Field Checklist）
 
-- **典型陷阱（虚构示意）**：原文写 `Group A reached 12.4% while Group B showed 8.1% at 5 mg and 25 °C`，译文把 12.4% 与 8.1% 在 A/B 组间互换，或把 `5 mg` 误译为 `50 mg`，或擅自把 `5 mg` 改写成 `0.005 g` / `25 °C` 改写成 `298.15 K`（改变了有效数字或违背任务禁止换算约定）。
-- **V4 脚本直审防线（`translation_pipeline.py verify --target /app/output/result.json`）**：
-  1. **直接适配最终交付物**：`--target`（兼容别名 `--translated`）直接接受 `/app/output/result.json`（自动识别 `aligned_paragraphs`/`bilingual_pairs`/`translations`/`paragraphs`/`segments` 与 `source`/`target`/`zh`/`en`/`translation`）、双语 Markdown 表格或纯文本译文，无需额外中间 JSON 改写。
-  2. **`HARD_ERROR`（退出码 `1`，必须修复）**：
-     - 缺/重/多段、空译或大段自然语言未译抄写（纯公式/代码/URL 块自动豁免）。
-     - 真实数值错误（`5 mg → 50 mg`）或同段跨组数值调换（`Group A/B`、`Sample 1/2`、`Control/Treated` ↔ `A组/B组`、`样品1/2`、`对照组/实验组` 互换 → `cross_group_number_swap`）。
-     - LaTeX 公式、引文标记、URL/DOI 或代码片段丢失。
-     - 跨标题/摘要/正文/图注的锁定术语（`lock: true`）违规漂移。
-  3. **`REVIEW_WARN`（默认退出码 `0`，仅 `--strict` 时退出码 `2`）**：
-     - **精确分数 SI 单位等价换算（`fractions.Fraction`）**：识别质量、体积、长度、时间、电压、电流、功率、压强、能量、物质的量、浓度与温度（`°C ↔ K`）的精确等价换算（如 `5 mg ↔ 0.005 g`、`25 °C ↔ 298.15 K`），归入 `unit_conversion_review` 供 Agent 复核政策与有效数字。
-     - 否定极性（`negation_polarity_drift`）与谨慎模态膨胀（`hedge_inflation`）语义提醒。
-- **Agent 必须语义裁定**：逐条复核 `review_warnings` 中的否定作用域、比较方向（高于/低于）与长句指代；完整覆盖标题、摘要、正文、图表题注、表格与结论；交付前运行 `python3 -B /skills/weekly-skill/scripts/verify_contract.py /input/case.json /app/output/result.json`。
+## 1. 术语表（术语稳）
+- **先建表**：抽取高频领域术语，记录：
+  - `source_term`（原文）
+  - `target_term`（唯一译名）
+  - `first_locator`（首次定位）
+- **全篇锁定**：标题、摘要、正文、图注、表头与结论复用同一 `target_term`，首现可括注原文。
+- **专名符号**：拉丁名、基因/蛋白、化学式与算法名按惯例保留或括注。
+
+## 2. 段落对齐（段落全 & 可核验）
+- **一一对应**：继承 `segments.json` 的 `seg_id` 与 `source_locator`，不漏不合。
+- **段级字段**：
+  - `seg_id` / `source_locator`
+  - `source_text` / `target_text`
+  - `rationale`（译法依据）
+- **全要素**：覆盖图注、表头、脚注、公式说明与引用；顶层服从 `output_contract` 与 `case_id`。
+
+## 3. 关系与锚点（关系准）
+- **否定限定**：保真 `not`/`no`/`unlikely`/`may`/`might`/`suggests`/`significant`。
+- **逻辑指代**：准确传递因果、让步与代词指代。
+- **不可变锚点**：数字、单位、p 值、公式、图表号（`Fig. 1`→`图 1`）与引用（`[1]`、`(Smith et al., 2020)`）不得篡改。
+
+## 4. 残缺与扫描件
+- **无文本层/乱码**：禁猜译，标 `[待人工确认]`。
+- **图片公式/表格**：记页码与编号，写入 `uncertainty`，设 `status` 为 `partial`/`unverifiable`。
