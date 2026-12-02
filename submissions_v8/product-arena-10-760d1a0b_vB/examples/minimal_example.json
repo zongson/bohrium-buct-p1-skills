@@ -1,0 +1,72 @@
+{
+  "_note": "ILLUSTRATIVE MINIMAL EXAMPLE ONLY — NOT FORMAL TEST DATA OR PREPARED ANSWERS.",
+  "case_id": "illustrative-kg-example-01",
+  "status": "completed",
+  "sources": [
+    {"source_id": "paper_1", "doi": "10.0000/example.p1", "title": "Illustrative Study A"},
+    {"source_id": "paper_2", "doi": "10.0000/example.p2", "title": "Illustrative Study B"}
+  ],
+  "nodes": [
+    {
+      "id": "ent_catalyst_pt",
+      "canonical_name": "Platinum-carbon catalyst",
+      "entity_type": "material",
+      "aliases": ["Pt/C"],
+      "source_ids": ["paper_1", "paper_2"],
+      "mentions": [
+        {"source_id": "paper_1", "location": "p-05", "surface_form": "Pt/C", "quote": "Commercial Pt/C served as the reference catalyst at 25 C.", "attribution": "author_claim"},
+        {"source_id": "paper_2", "location": "sec2-p3", "surface_form": "Platinum-carbon catalyst", "quote": "Platinum-carbon catalyst was tested under acidic electrolyte at 60 C.", "attribution": "author_claim"}
+      ]
+    },
+    {
+      "id": "ent_metric_overpot",
+      "canonical_name": "Overpotential at 10 mA cm-2",
+      "entity_type": "metric",
+      "aliases": ["eta_10"],
+      "source_ids": ["paper_1"],
+      "mentions": [
+        {"source_id": "paper_1", "location": "p-08", "surface_form": "overpotential at 10 mA cm-2", "quote": "The benchmark achieved an overpotential at 10 mA cm-2 of 38 mV.", "attribution": "author_claim"}
+      ]
+    }
+  ],
+  "edges": [
+    {
+      "id": "rel_01",
+      "source": "ent_catalyst_pt",
+      "target": "ent_metric_overpot",
+      "relation_type": "measured_by",
+      "conditions": "Paper 1: 25 C reference setup",
+      "evidence_strength": "direct_experimental",
+      "attribution": "author_claim",
+      "evidence": [
+        {"source_id": "paper_1", "location": "p-08", "quote": "The benchmark achieved an overpotential at 10 mA cm-2 of 38 mV."}
+      ]
+    }
+  ],
+  "alignments": [
+    {
+      "canonical_id": "ent_catalyst_pt",
+      "merged_surfaces": ["Pt/C", "Platinum-carbon catalyst"],
+      "source_ids": ["paper_1", "paper_2"],
+      "merge_rationale": "Standard chemical abbreviation referring to the same catalyst class across both papers."
+    }
+  ],
+  "non_merges": [
+    {
+      "term": "Pt/C experimental measurements",
+      "source_ids": ["paper_1", "paper_2"],
+      "reason": "Paper 1 tested at 25 C whereas Paper 2 tested at 60 C in acidic electrolyte; physical batches and numerical results are kept separate."
+    }
+  ],
+  "queries": [
+    {
+      "query_id": "Q1",
+      "question": "Which materials bridge Paper 1 and Paper 2, and can their numerical results be directly pooled?",
+      "matched_nodes": ["ent_catalyst_pt"],
+      "matched_edges": ["rel_01"],
+      "undetermined_or_unanswerable": "Direct numerical comparison across papers is undetermined because operating temperatures (25 C vs 60 C) differ."
+    }
+  ],
+  "uncertainty": ["Supplementary characterization figures are not included in the text corpus."],
+  "change_records": ["Added paper_2 incrementally while preserving paper_1 node IDs and isolating condition-specific metrics."]
+}

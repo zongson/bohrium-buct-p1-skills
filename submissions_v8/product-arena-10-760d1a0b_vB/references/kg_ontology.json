@@ -1,0 +1,43 @@
+{
+  "schema_version": "1.0.0",
+  "ontology_name": "ScientificLiteratureKG",
+  "entity_types": {
+    "researcher": "Authors, investigators, or research groups (distinguish current-paper authors vs cited authors).",
+    "material": "Chemical compounds, reagents, biological samples, cohorts, cell lines, datasets, or corpora.",
+    "method": "Algorithms, models, assays, experimental protocols, or analytical instruments.",
+    "task": "Scientific objectives, clinical endpoints, benchmarks, or prediction/synthesis tasks.",
+    "metric": "Quantitative evaluation measures or physical observables (e.g., AUC, RMSE, yield, IC50, p-value).",
+    "finding": "Condition-scoped empirical outcome, quantitative measurement, or mechanistic claim.",
+    "condition": "Experimental setup, temperature, dosage, split, cohort, or boundary constraint."
+  },
+  "relation_types": {
+    "uses": "Entity (method/study) uses a material, dataset, or sub-method.",
+    "applied_to": "Method or material applied to a task or target system.",
+    "evaluates_on": "Method evaluated on a dataset, cohort, or benchmark.",
+    "measured_by": "Performance or property quantified by a metric under stated conditions.",
+    "compares_with": "Explicit head-to-head comparison between two methods or materials.",
+    "outperforms": "Directed comparative advantage under explicit metric and condition.",
+    "supports": "Direct evidence or finding supporting a hypothesis or prior claim.",
+    "contradicts": "Empirical conflict or opposing conclusion (preserve both conditions).",
+    "causes": "Experimentally established causal mechanism.",
+    "correlates_with": "Observational association without causal intervention.",
+    "derived_from": "Lineage or adaptation from an earlier model, protocol, or dataset.",
+    "authored_by": "Provenance link between a study/claim and its researchers."
+  },
+  "attribution_values": [
+    "author_claim",
+    "cited_work"
+  ],
+  "evidence_strength_values": [
+    "direct_experimental",
+    "observational",
+    "cited_secondary",
+    "speculative"
+  ],
+  "alignment_decisions": {
+    "merge": "Same canonical scientific concept across >=2 distinct source_ids with explicit merge_rationale.",
+    "non_merge_distinct_instance": "Same generic term used for different physical samples, datasets, model weights, or experimental conditions.",
+    "non_merge_homonym": "Acronym or surface-form collision referring to unrelated concepts.",
+    "single_source_dedup": "Multiple file formats (JSON/MD/XML) of the same paper; deduplicate without claiming cross-paper evidence."
+  }
+}

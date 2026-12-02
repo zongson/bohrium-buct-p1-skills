@@ -1,0 +1,37 @@
+{
+  "schema_version": "1.0.0",
+  "prefixes": {
+    "np": "http://www.nanopub.org/nschema#",
+    "prov": "http://www.w3.org/ns/prov#",
+    "pav": "http://purl.org/pav/",
+    "dcterms": "http://purl.org/dc/terms/",
+    "rdfs": "http://www.w3.org/2000/01/rdf-schema#",
+    "xsd": "http://www.w3.org/2001/XMLSchema#",
+    "ro": "http://purl.obolibrary.org/obo/RO_",
+    "sio": "http://semanticscience.org/resource/SIO_",
+    "eco": "http://purl.obolibrary.org/obo/ECO_",
+    "cito": "http://purl.org/spar/cito/",
+    "schema": "https://schema.org/"
+  },
+  "predicates": {
+    "positively_regulates": {"curie": "RO:0002213", "trig": "ro:0002213", "label": "positively regulates", "aliases": ["increases", "activates", "enhances", "upregulates", "promotes", "improves"]},
+    "negatively_regulates": {"curie": "RO:0002212", "trig": "ro:0002212", "label": "negatively regulates", "aliases": ["decreases", "inhibits", "reduces", "suppresses", "downregulates", "attenuates"]},
+    "interacts_with": {"curie": "RO:0002434", "trig": "ro:0002434", "label": "interacts with", "aliases": ["binds", "binds_to", "interacts", "complexes_with"]},
+    "causally_related_to": {"curie": "RO:0002410", "trig": "ro:0002410", "label": "causally related to", "aliases": ["causes", "induces", "triggers", "leads_to", "drives"]},
+    "causes_or_contributes_to": {"curie": "RO:0003302", "trig": "ro:0003302", "label": "causes or contributes to condition", "aliases": ["contributes_to", "mediates"]},
+    "treats": {"curie": "RO:0002606", "trig": "ro:0002606", "label": "is substance that treats", "aliases": ["ameliorates", "rescues", "protects_against"]},
+    "depends_on": {"curie": "RO:0002502", "trig": "ro:0002502", "label": "depends on", "aliases": ["requires", "relies_on"]},
+    "associated_with": {"curie": "SIO:001403", "trig": "sio:001403", "label": "is associated with", "aliases": ["correlates_with", "associated", "linked_to", "co_occurs_with"]},
+    "has_measurement_value": {"curie": "SIO:000216", "trig": "sio:000216", "label": "has measurement value", "aliases": ["measured_as", "achieves", "exhibits", "has_value", "yields"]},
+    "related_to": {"curie": "SIO:000001", "trig": "sio:000001", "label": "is related to", "aliases": ["compares_with", "outperforms", "differs_from", "no_effect_on"]},
+    "supports": {"curie": "cito:supports", "trig": "cito:supports", "label": "supports", "aliases": ["confirms", "validates", "corroborates"]},
+    "disputes": {"curie": "cito:disputes", "trig": "cito:disputes", "label": "disputes", "aliases": ["contradicts", "refutes", "challenges"]}
+  },
+  "evidence_types": {
+    "direct_evidence": {"curie": "ECO:0000269", "trig": "eco:0000269", "label": "experimental evidence used in manual assertion"},
+    "experimental": {"curie": "ECO:0000006", "trig": "eco:0000006", "label": "experimental evidence"},
+    "computational": {"curie": "ECO:0007673", "trig": "eco:0007673", "label": "computational evidence"},
+    "indirect_inference": {"curie": "ECO:0000305", "trig": "eco:0000305", "label": "curator inference used in manual assertion"},
+    "cited_secondary": {"curie": "ECO:0000313", "trig": "eco:0000313", "label": "imported information used in automatic assertion"}
+  }
+}
