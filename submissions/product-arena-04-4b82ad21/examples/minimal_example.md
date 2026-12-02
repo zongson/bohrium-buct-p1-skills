@@ -1,47 +1,39 @@
-# 最小调用示例（合成，非正式评测答案）
+# 合成最小调用示例
 
-假设 `/input` 含有 `case.json`、一个登记 `chen2022` 的 `.bib`，以及一条带方法假设和局限记录的 `.csv`。
+> 合成示例，仅演示接口与流程，**非正式案例或答案**。
 
-## 三条命令
+## 1. 合成输入（`/input/`）
+- `/input/case.json`：
+```json
+{"case_id": "synth-01", "language": "zh",
+ "output_contract": {"required_fields": ["case_id", "status", "draft_path", "sections", "citation_map", "contribution_map", "uncertainty"]}}
+```
+- `/input/refs.bib`：
+  - `chen2022dense`（Chen, 2022）：全注意力精度高，显存二次增长。
+  - `lin2024window`（Lin, 2024）：滑窗显存线性，跨窗召回降。
+- `/input/notes.md`：分层路由 Table 1 F1 +4.2%，Fig. 2 显存 -38%。
 
+## 2. 三步调用
 ```bash
-python3 /skills/weekly-skill/scripts/intro_rw_auditor.py prepare \
-  --input-dir /input --case /input/case.json \
-  --result /app/output/result.json \
-  --comparison-out /app/work/literature_comparison_draft.md
-
-# Agent 阅读真实记录和草表，直接编辑 result.json 后：
-
-python3 /skills/weekly-skill/scripts/intro_rw_auditor.py audit \
-  --input-dir /input --case /input/case.json \
-  --result /app/output/result.json \
-  --final-out /app/output/intro_and_related_work.md \
-  --report /app/work/audit_report.json
-
-python3 /skills/weekly-skill/scripts/verify_contract.py \
-  /input/case.json /app/output/result.json
+python3 -B /skills/weekly-skill/scripts/intro_helper.py inventory --input /input --out /app/work/inventory.json
+# 落盘 /app/output/introduction_and_related_work.md 与 /app/output/result.json
+python3 -B /skills/weekly-skill/scripts/intro_helper.py audit --inventory /app/work/inventory.json --result /app/output/result.json --draft /app/output/introduction_and_related_work.md
+python3 -B /skills/weekly-skill/scripts/verify_contract.py /input/case.json /app/output/result.json
 ```
 
-## 示意草表单元
-
-| Theme/route | Registered work | Core assumption (indexed) | Strength (indexed) | Concrete limitation (indexed) | Dataset/evaluation (indexed) | Source locator |
-|---|---|---|---|---|---|---|
-| Classical route | `[@chen2022]` Synthetic title | Fixed charges | Linear-cost relaxation | Charge transfer is not represented | Supplied set | `refs.bib#citekey=chen2022` |
-
-以上文字只演示字段如何对应输入，不是跑步生成的数据或正式答案。
-
-## 示意 Agent 编辑片段
-
+## 3. 示意输出（非正式答案）
+- 稿件节选：
+  - **背景与分组**：受限显存下长序列推理存在召回与复杂度矛盾。全注意力 \cite{chen2022dense} 呈二次开销；滑窗 \cite{lin2024window} 线性扩展但失跨窗依赖。
+  - **空白与贡献**：上述局限表明仍缺兼顾召回与显存的稀疏路由。本文分层路由（Method）实现 F1 +4.2%、显存 -38%（Table 1、Fig. 2）。
+- `/app/output/result.json`：
 ```json
 {
-  "case_id": "<从 case.json 精确复制>",
-  "status": "partial",
-  "introduction_and_related_work": "Fixed-charge relaxation and explicit response modeling answer different assumptions (Chen, 2022).",
-  "related_work_matrix": [{"theme": "Charge representation", "citations": ["chen2022"]}],
-  "gap_to_evidence": [],
-  "contributions": [],
-  "uncertainty": ["Only one record is present; no general research gap or contribution anchor is inferable."]
+  "case_id": "synth-01",
+  "status": "completed",
+  "draft_path": "/app/output/introduction_and_related_work.md",
+  "sections": {"background": "...", "related_work": "...", "research_gap": "...", "contributions": ["..."]},
+  "citation_map": [{"cite_key": "chen2022dense", "claim": "二次显存"}, {"cite_key": "lin2024window", "claim": "跨窗召回降"}],
+  "contribution_map": [{"contribution": "F1 +4.2%, 显存 -38%", "anchor": "Table 1, Fig. 2"}],
+  "uncertainty": ["未测超 32k 外推。"]
 }
 ```
-
-即使这里 Gap/贡献为空，审计也只给结构建议。若把 `chen2022` 改成未注册的 `ghost2099`，则产生未注册引用硬错误；若有旧 `--final-out`，其内容仍保留，危险新稿仅在 `.review.md` 中供修复。

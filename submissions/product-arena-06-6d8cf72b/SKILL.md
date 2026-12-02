@@ -1,95 +1,59 @@
 ---
-name: reading-structured-notes
-description: "Transform scientific papers (Markdown/TXT/JSON/JATS XML/PDF) into section-aligned summaries, cross-paper comparable Paper Cards, atomic knowledge units, and verbatim-anchored searchable Markdown/YAML + JSON notes. V4 features a friction-free 3-step direct-to-output workflow: deterministic char-span + SHA-256 outline indexing, direct drafting into output_contract-compliant result.json & structured_notes.md, and schema-adaptive direct auditing with 2-tier severity separation (HARD_ERROR vs CRITICAL_REVIEW/ADVISORY) plus Harbor verify_contract.py gating. Activate for literature summarization, paper cards, structured reading notes, or Harbor Reading-10 cases."
+name: literature-summary-structured-notes
+description: "从论文生成章节对齐笔记、论文卡片、归并术语知识点与原文锚点。适用于文献总结、结构化笔记、论文卡片与证据核验。Generate section-aligned literature summaries, paper cards, normalized knowledge items, and source anchors."
 ---
 
-# Reading-10：文献总结与结构化笔记 (`reading-structured-notes` v4.0)
+# 文献总结与结构化笔记
 
-## 1. 适用边界与工程目标 (Scope & V4 Direct Architecture)
+将论文转为**对得上、留得住、找得回、用得上**的可复核笔记，忠实原文章节与证据边界。
 
-**何时触发**：任务要求将论文转化为章节对齐的结构化笔记、跨论文可比的 Paper Card、可检索的原子知识点清单，或完成 Harbor Reading-10 案例。
-**何时不触发**：仅需全文逐段双语翻译，或仅需输出 RDF/TriG 形式化 Nanopublication（请改用对应 Skill）。
+## 三步直连工作流
 
-V4 针对长论文与多变 `output_contract` 的工程优化核心：**零冗余中转 + 自适应直审 + 两级严重度分流**：
-1. **对得上 (Section-Skeleton Fidelity)**：`notes_engine.py outline` 支持 Markdown / TXT / JSON（平铺列表、`paragraphs`、`blocks`、嵌套 `sections -> paragraphs`）/ JATS XML / PDF，保留原文真实章节号与论证承接，为每段分配确定性 `section_id`、`para_id`、精确 Unicode 字符区间 `[char_start, char_end)` 及 12 位 `sha256` 前缀。
-2. **直达交付 (Zero Schema Friction)**：直接依据 `/input/case.json` 的 `output_contract` 起草 `/app/output/result.json` 与 `/app/output/structured_notes.md`，**不再强制重写中间专有草稿 JSON**；仅当原子知识卡超过 10 条且存在同义/缩写重复时，才按需运行可选 `dedup-knowledge`。
-3. **两级严宽分流 (Zero False-Positive Blocking)**：`audit-notes` 可**直接审计 `/app/output/result.json`（自适应任意顶层键名如 `sections`/`summary`/`card`/`fields`/`findings`）或 `/app/output/structured_notes.md`**，严格区分：
-   - **`HARD_ERROR`（退出码 `1`）**：仅拦截确凿机械硬错——不存在的 `anchor_id`、原文完全不存在的伪造引文（非空 `quote` 词元重合度 `<35%`）、`case_id` 或 `output_contract` 契约不合规。
-   - **`CRITICAL_REVIEW` / `ADVISORY`（退出码 `0`）**：高亮提示供 Agent 语义复核而不错误阻断——疑似数字位序颠倒（如 `41` vs `14`、`2.35` vs `2.53`）、未在 `uncertainty` 中披露的跨章节数值矛盾（如 Abstract `92.4%` vs Table `89.1%`）、疑似他引误标为 `author_work`、以及可选字段建议。
-4. **留得住与诚实原则 (Preconditions & Epistemic Honesty)**：显式保留结论成立的前提条件（温度、样本量、数据集划分、对照组），区分 `provenance_role`（`author_work` | `cited_prior_work` | `inferred`）与 `reporting_status`（`reported` | `partially_reported` | `not_reported` | `not_applicable` | `inferred`）；未报告项诚实标注 `not_reported`，绝不补造。
+### 1. 提取骨架与核对契约
+读 `/input/case.json`（`case_id`、`output_contract`），跑骨架工具提取原文章节序、数值、图表与条件线索（排除 `case.json`/`task.md`）：
 
----
-
-## 2. 契约优先与 Harbor 运行规范 (Contract-First Runtime Discipline)
-
-1. **先读真实契约与原文**：优先读取 `/input/case.json`、`task.md`（或 `/input/task.md`）以及 `/input/` 下全部真实文件，确认 `case_id`、`output_contract` 与可选的 `requested_fields`；绝不凭文件名或领域标签臆测内容。
-2. **交付路径与预算纪律（64 请求 / 900 秒）**：
-   - `/app/output/anchors.json`：Step 1 一次性生成的全量章节与段落锚点索引。
-   - `/app/output/result.json`：严格符合 `case.json` 的 `case_id` 与 `output_contract`（附诚实的 `status`、`sources`、`uncertainty`、`change_records`）。
-   - `/app/output/structured_notes.md`：带 YAML frontmatter 的可检索结构化笔记。
-   - 中间审计报告等可选辅助文件写入 `/app/work/`。
-
----
-
-## 3. 极简三步直达流水线 (V4 3-Step Direct SOP)
-
-执行前可按需查阅 `references/field_checklist.md`（两级审计与边界核对卡）与 `references/note_schema_and_dictionary.md`（锚点规范与字段字典）。
-
-### Step 1：一条命令构建章节与段落锚点索引 (`outline`)
 ```bash
-python3 -B /skills/weekly-skill/scripts/notes_engine.py outline \
-  --input /input/<paper_file> \
-  --out /app/output/anchors.json
+python3 -B /skills/weekly-skill/scripts/notes_helper.py outline --input /input --out /app/work/outline.json
 ```
-检查 `low_text_warning` 与 `input_format`。若为扫描件/加密 PDF 导致文本密度极低，如实写入 `uncertainty` 并将 `status` 标为 `partial` 或 `unverifiable`。
 
-### Step 2：直接起草最终交付文件（零中间草稿改写）
-依据 `/input/case.json` 的 `output_contract` 与 `/app/output/anchors.json`，**直接编写** `/app/output/result.json` 与 `/app/output/structured_notes.md`：
-- **章节对齐摘要**：遵循论文原始章节顺序与论证承接；为关键陈述绑定真实 `anchor_id`、短字面引文 `quote` 与 `provenance_role`（`author_work` | `cited_prior_work` | `inferred`）。
-- **Paper Card / 结构化字段**：若 `case.json` 或 `task.md` 仅要求局部 `requested_fields`，精确聚焦要求字段；未报告项如实标 `not_reported`，不臆造数字。
-- **原子知识点与前提条件**：保留条件限定（温度、压力、样本量、对照组）。*仅当原子知识卡片超过 10 条且存在缩写/同义重复时*，可按需运行保条件去重：
-  ```bash
-  python3 -B /skills/weekly-skill/scripts/notes_engine.py dedup-knowledge \
-    --notes /app/output/result.json \
-    --out /app/output/result.json
-  ```
+看 `/app/work/outline.json` 的 `sections` 与 `parse_warnings`；遇扫描件、加密或超长文警告按 `references/field_checklist.md` 处理。
 
-### Step 3：直接审计交付文件 + Harbor 契约终检 (`audit-notes` + `verify_contract.py`)
-直接对 `/app/output/result.json`（或 `/app/output/structured_notes.md`）运行自适应审计（若希望由 JSON 自动同步渲染 Markdown，可附带 `--out-md /app/output/structured_notes.md`）：
+### 2. 直接产出结果与可读笔记
+依 `/app/work/outline.json`、原文与 `output_contract` 直接写产物（无中间层）：
+
+- **`/app/output/result.json`**（齐全覆盖 `output_contract` 与 `case_id`）：
+  - 论文卡片：研究问题、数据/材料、方法前提、发现（数值+基线）、结论局限。
+  - 章节笔记：按原文 `sec_id` 与标题顺序记目的、论断、数值/图表与承接。
+  - 知识点：原子条目，归并缩写同义词（首现`全称 (ABBR)`），逐条带锚点。
+  - 状态边界：明示 `status`、`not_reported`/`uncertain`/冲突与人工接管位。
+- **`/app/output/structured_notes.md`**：干净可读 Markdown 笔记，与 `result.json` 一致。
+
+### 3. 复核与契约终检
+跑 `audit` 查覆盖/数值/锚点（仅空/坏/缺失报非零，其余 `ADVISORY`），再跑 `verify_contract.py`：
+
 ```bash
-python3 -B /skills/weekly-skill/scripts/notes_engine.py audit-notes \
-  --anchors /app/output/anchors.json \
-  --notes /app/output/result.json \
-  --case /input/case.json \
-  --report /app/work/audit_report.json
+python3 -B /skills/weekly-skill/scripts/notes_helper.py audit --outline /app/work/outline.json --result /app/output/result.json
+python3 -B /skills/weekly-skill/scripts/verify_contract.py /input/case.json /app/output/result.json
 ```
-（若任务仅要求局部子集且未写入 `case.json`，可加 `--requested-fields result,limitation`。）
-- 若存在任何 `HARD_ERROR`（退出码 `1`：不存在的 `anchor_id`、伪造引文 `<35%` 重合、或契约缺失）：**必须修复后重跑**。
-- 若存在 `CRITICAL_REVIEW`（退出码 `0`：疑似数字位序颠倒 `41`/`14`、跨节数值矛盾、或疑似他引误标）：**逐条核对原文**——确系笔误则修正，确系合理表述则保留，跨节矛盾务必在 `uncertainty` 中双值并列披露。
 
-最后运行确定性 Harbor 契约门禁：
-```bash
-python3 -B /skills/weekly-skill/scripts/verify_contract.py \
-  /input/case.json \
-  /app/output/result.json
-```
-确认返回 `passed: true` 且 `error_count: 0` 后结束交付。
+按 `audit` 提示补强漏节、数值或锚点后重跑。
 
----
+## 五条致命防错铁律
 
-## 4. 边界与异常处理 (Edge Cases)
+1. **对得上｜禁套通用模板**
+   沿用 `outline.json` 原文章节序与承接逻辑，绝不硬套模板。
+2. **留得住｜结论必绑条件**
+   发现须附精确数值、单位、基线及成立前提与局限。
+3. **找得回｜锚点与诚实留白**
+   关键条目必给定位（节/页/段/图表/短引）；未报告标 `not_reported`/`uncertain`，禁编造。
+4. **用得上｜术语归并与边界**
+   统一术语缩写、消除重复矛盾，区分机审与人审（见 `references/field_checklist.md`）。
+5. **契约先行｜保底早落盘**
+   先保证 `/app/output/result.json` 合法且覆盖 `case_id` 与 `output_contract`，受限材料先存部分结果。
 
-- **自定义 `output_contract` 键名**：直接遵从 `case.json` 的真实字段名编写 `result.json`；V4 `audit-notes` 自动适配 `sections`/`summary`/`card`/`fields`/`findings` 等任意结构，绝不因键名差异误报硬错。
-- **跨章节数值矛盾**：例如 Abstract 写 `92.4%` 而 Table/Results 写 `89.1%` 时，必须同时保留两处 `anchor_id` 与原值并写入 `uncertainty`（及可选 `contradictions[]`），严禁静默二选一。
-- **作者工作 vs 引用前人工作**：凡源自引言/讨论且带引用标记（如 `[12]`、`et al.`）的结论，必须标为 `provenance_role: "cited_prior_work"`，严禁冒充本文实验发现。
+## 配套资源
 
----
-
-## 5. 随附资源 (Bundled Resources)
-
-- `scripts/notes_engine.py`：零依赖 V4 引擎（`outline` / 可选 `dedup-knowledge` / 直接自适应 `audit-notes` / `--self-test`）。
-- `scripts/verify_contract.py`：递归 Harbor `output_contract` 与 `case_id` 精确类型/值校验器（`--self-test`）。
-- `references/field_checklist.md`：V4 两级审计与边界现场核对卡。
-- `references/note_schema_and_dictionary.md`：锚点格式、自适应字段字典与 Markdown 模板规范。
-- `examples/minimal_example.md`：V4 三步直达调用与输出示意（**示例 — 非正式评测答案**）。
-- `README.md`：V4 架构升级说明、开源设计对照与独立复现指南。
+- `scripts/notes_helper.py`：零硬依赖 `outline` 与 `audit`。
+- `scripts/verify_contract.py`：校验 `result.json` 与 `output_contract`。
+- `references/field_checklist.md`：字段、锚点、机审/人审与异常处置。
+- `examples/minimal_example.md`：合成最小示例（非正式答案）。

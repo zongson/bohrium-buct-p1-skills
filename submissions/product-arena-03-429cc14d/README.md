@@ -1,67 +1,42 @@
-# Writing-04｜学术参考文献与引用管理 (`writing-citation-manager` v4.0)
+# 参考文献与引用管理 Skill
 
-面向学术论文写作与 Harbor 评测任务的**零外部依赖、一键自动路由（`inspect`）+ 双入口同步 + 论断支撑表核验（`audit-claims`）**参考文献与引用管理 Skill，完整覆盖“挂得对、编得顺、收得净、对得上”四大核心能力。
+面向学术写作引用整理任务，围绕「**挂得对、编得顺、收得净、对得上**」提供极简、确定性、可复核的 Agent 工作流与零依赖脚本。
 
-## 核心架构 (V4 Auto-Routed Dual-Entry Architecture)
+## 核心能力
+- **多源解析与去重**：原生读取 BibTeX、RIS、JSON 与文本文献库，按 DOI 与题名相似度检出重复及预印本冲突，避免误并同作者不同论文。
+- **掩码提取与重排**：先保护代码块、行内代码与 LaTeX 公式，再处理 `[1]`/`[1-3]`、`\\cite{}` 与著者—出版年引用，不误改 `[0]` 或公式。
+- **双向同步审计**：检出孤立引用、未引条目、跳号、顺偏与缺字段，可选一键重排正文与文末列表并输出 `renumber_map`。
+- **规范化与核验**：配套 `references/field_checklist.md` 支持 GB/T 7714—2015、APA 7th、IEEE 与存疑标注，零编造。
 
-本 Skill 仅依赖 Python 3 标准库（无第三方包、无网络强依赖），由 4 个协同模块构成：
-
-| 模块 | 适用材料 | 子命令 | 核心保障 |
-|---|---|---|---|
-| **一键自动路由** | 任意 `/input` 目录（递归扫描 2 层） | `inspect` | 识别 `.md`/`.tex`/`.bib`/`.ris`/`.enw`/`.json`/`.txt`，检测行内引用风格（`numeric_[n]`/`latex_cite`/`pandoc_@key`/`author_year`）与文末参考文献区，自动输出 `recommended_workflow` 与即跑命令清单 |
-| **Path A：单文件 Markdown 数字书目** | 含 `[1]`/`[1,2]`/`[1-3]` 正文引用与文末 `## References` / `## 参考文献` 的 `.md` 稿件 | `audit-md`, `reorder-md` | 屏蔽代码围栏（`` ``` `` / `~~~`）、行内代码、HTML 注释、Markdown 链接/定义与 LaTeX 数学公式；按首次出现顺序双向同步重排 + `[1-3]` 区间压缩 + `old_to_new` 与 `change_records` 追溯 |
-| **Path B：外部多源文献库与混排稿件** | `.bib` / `.ris` / `.enw` / CSL-JSON 文献库及 `.md`/`.tex` 稿件 | `parse`, `dedup`, `format`, `renumber-and-audit` | 大括号深度状态机解析（保 `{CO$_2$}`）；DOI / arXiv / 加权多信号去重（输出 `merge_decisions` + `non_merge_near_matches` + `alias_map`）；CNKI 中文友好静态审计；精细化 **GB/T 7714-2015**（含 `[EB/OL]` + `[引用日期]`、中英作者与 `等`/`et al` 分流）与 **APA 7th**（≤20/`...` >20 作者、句首大写、`*Journal*`、`https://doi.org/...`） |
-| **论断支撑核验 & 契约门禁** | 结构化论断支撑账本 + Harbor `/input/case.json` 与 `/app/output/result.json` | `audit-claims`, `verify_contract.py` | 校验 `claim_id`/`claim_text`/`cited_keys`/`verdict`/`evidence_basis`，拦截不存在引用键并汇总 `mismatched` / `citation_needed`；递归核验 `case_id` 与全部 `output_contract` 约束 |
+## 环境与依赖
+- **零第三方依赖**：仅用 Python 3.9+ 标准库（`argparse`、`difflib`、`json`、`pathlib`、`re`）。
+- 离线即可完成解析、去重、重排与契约校验；离线时保留原 DOI 并标明待核验。
 
 ## 目录结构
-
 ```text
 .
-├── SKILL.md                               # Agent 执行主规范（v4.0 自动路由 SOP + 论断账本 + Harbor 契约）
-├── README.md                              # 项目说明、CLI 速查与本地自测指南
+├── SKILL.md                   # Agent 入口、3 步工作流与 5 条防错铁律
+├── README.md                  # 本说明文档
 ├── scripts/
-│   ├── citation_manager.py                # V4 自动路由、双入口引用审计/去重/格式化/重排与论断核验引擎
-│   └── verify_contract.py                 # Harbor output_contract 递归校验器
+│   ├── cite_helper.py         # 零依赖分析、去重与双向同步/重排脚本
+│   └── verify_contract.py     # result.json 契约完整性终检脚本
 ├── references/
-│   ├── field_checklist.md                 # 假引文屏蔽、自动路由与边界现场核对卡
-│   └── citation_styles_and_rules.md       # GB/T 7714-2015 / APA 7th 细则、去重矩阵与 audit-claims 规范
+│   └── field_checklist.md     # GB/T 7714 / APA 7th / IEEE 与去重速查
 └── examples/
-    └── minimal_example.md                 # inspect + Path A + Path B + audit-claims 最小示例（非正式评测答案）
+    └── minimal_example.md     # 合成最小调用示例（非正式答案）
 ```
 
-## 快速自测 (Local Verification)
+## 3 步用法（容器标准路径）
+1. **分析**：`python3 -B /skills/weekly-skill/scripts/cite_helper.py analyze --input /input --out /app/work/cite_analysis.json`
+2. **整理**：依 `SKILL.md` 与 `references/field_checklist.md` 去重、挂引、格式化并输出稿件与 `/app/output/result.json`。
+3. **校验**：
+   - `python3 -B /skills/weekly-skill/scripts/cite_helper.py sync-audit --draft /app/output/manuscript_synced.md --result /app/output/result.json --renumber-out /app/work/manuscript_renumbered.md`
+   - `python3 -B /skills/weekly-skill/scripts/verify_contract.py /input/case.json /app/output/result.json`
 
-所有脚本均为纯 Python 3 标准库实现，可直接离线运行对抗性单元测试（使用 `-B` 避免生成 `__pycache__`）：
-
+## 自检与复用
 ```bash
-python3 -B scripts/citation_manager.py --self-test
+python3 -B scripts/cite_helper.py --help
+python3 -B scripts/cite_helper.py --self-test
 python3 -B scripts/verify_contract.py --self-test
 ```
-
-## CLI 速查（与 `--help` 100% 一致）
-
-```bash
-# 0. 一键自动路由（推荐作为所有任务第一步）
-python3 scripts/citation_manager.py inspect --input-dir /input [--out /app/work/inspect_report.json]
-
-# Path A: 单文件 Markdown 数字书目审计与重排
-python3 scripts/citation_manager.py audit-md --manuscript draft.md [--report audit.json]
-python3 scripts/citation_manager.py reorder-md --manuscript draft.md --out-manuscript updated.md [--report reorder.json] [--drop-uncited]
-
-# Path B: 外部文献库解析、去重、格式化与正文同步
-python3 scripts/citation_manager.py parse --inputs refs.bib extra.ris --out canonical.json
-python3 scripts/citation_manager.py dedup --input canonical.json --out deduped.json
-python3 scripts/citation_manager.py format --input deduped.json --style gbt7714|apa7|bibtex --out refs_formatted.md
-python3 scripts/citation_manager.py renumber-and-audit --manuscript draft.md --refs deduped.json --out-manuscript updated.md [--style gbt7714] [--case case.json --result result.json] [--report audit.json]
-
-# 论断-引用支撑表确定性核验
-python3 scripts/citation_manager.py audit-claims --claims claim_support.json [--refs deduped.json] [--manuscript updated.md] [--report claims_audit.json]
-
-# Harbor 契约终审
-python3 scripts/verify_contract.py /input/case.json /app/output/result.json
-```
-
-## 适用边界与限制
-
-1. **离线静态核验边界**：脚本在断网容器内完成自动路由、格式转换、DOI 语法、年份、必填字段、去重、双向编号同步与论断账本一致性校验，不联网抓取外部数据库；对无西方 DOI 的中文 CNKI 文献只做 `INFO` 提示。
-2. **语义匹配需 Agent 协同**：正文论断与所引文献结论是否吻合由 Agent 对照材料裁定并写入 `claim_support.json`，再经 `audit-claims` 确保零幽灵键与零无依据支撑断言。
+`sync-audit` 仅在文件缺失、JSON 非法或稿件与文献均空时返回 `rc=1`，其余均以 `ADVISORY`（`rc=0`）输出；整套资源可直接复用于论文投稿与改稿。

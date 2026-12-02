@@ -1,146 +1,40 @@
-# Minimal Invocation Example — Writing-04 (`writing-citation-manager` v4.0)
+# 最小调用示例（合成示例，非正式案例或答案）
 
-> **示例说明（Synthetic Example — 非正式评测答案）**：以下为最小合成样例，演示 V4 `inspect` 一键自动路由、Path A 单文件 Markdown 重排、Path B 外部 BibTeX 去重与格式化、以及 `audit-claims` 论断支撑表核验，仅用于说明接口与输出结构，不冒充正式评测答案。
+> 说明：以下为虚构最小合成样例，仅演示调用流程与输出结构，严禁作正式结果。
 
----
+## 1. 合成输入
+- `/input/draft.md`：
+  `Use \`arr[0]\` and $x_{[2]}$. Catalysis [2] beats polymer kinetics [1].`
+  `## References`
+  `[1] Li A. Polymer Kinetics. Chem, 2024.`
+  `[2] Li A, Wang B. Deep Catalysis. Nature, 2024. https://doi.org/10.1000/demo`
+- `/input/library.bib`：含 `li2024cat`（正式版）、`li2023cat`（arXiv 预印本）与 `li2024poly`（缺 DOI 的不同论文）。
 
-## Step 1：一键自动路由 (`inspect`)
-
+## 2. 三步命令
 ```bash
-python3 /skills/weekly-skill/scripts/citation_manager.py inspect \
-  --input-dir /input \
-  --out /app/work/inspect_report.json
-```
+# 1. 解析与检出重复/缺字段
+python3 -B /skills/weekly-skill/scripts/cite_helper.py analyze \
+  --input /input --out /app/work/cite_analysis.json
 
-**Illustrative JSON Excerpt（示例）**：
-```json
-{
-  "recommended_workflow": "hybrid_md_and_lib",
-  "detected_inline_styles": ["pandoc_@key", "author_year"],
-  "has_references_section": false,
-  "ready_to_run_commands": [
-    "python3 /skills/weekly-skill/scripts/citation_manager.py parse --inputs /input/refs.bib --out /app/work/canonical_refs.json",
-    "python3 /skills/weekly-skill/scripts/citation_manager.py dedup --input /app/work/canonical_refs.json --out /app/work/deduped_refs.json",
-    "python3 /skills/weekly-skill/scripts/citation_manager.py format --input /app/work/deduped_refs.json --style gbt7714 --out /app/output/references_formatted.md"
-  ]
-}
-```
+# 2. 整理落盘后校验并确定性重排编号
+python3 -B /skills/weekly-skill/scripts/cite_helper.py sync-audit \
+  --draft /app/output/manuscript_synced.md \
+  --result /app/output/result.json \
+  --renumber-out /app/work/manuscript_renumbered.md
 
----
-
-## Path A：单文件 Markdown 数字书目审计与重排 (示例)
-
-### Synthetic Input (`/input/draft.md`)
-```markdown
-Surface binding governs selectivity [3, 1, 2]. Code `arr[1]` and math $x[2]$ must stay intact.
-
-## References
-
-[1] Author A. Binding descriptors. Chem. Sci., 2021.
-[2] Author B. Kinetic scaling. J. Catal., 2022.
-[3] Author C. Interface model. Nat. Catal., 2020.
-```
-
-### Invocation
-```bash
-python3 /skills/weekly-skill/scripts/citation_manager.py audit-md \
-  --manuscript /input/draft.md --report /app/work/md_audit.json
-
-python3 /skills/weekly-skill/scripts/citation_manager.py reorder-md \
-  --manuscript /input/draft.md \
-  --out-manuscript /app/output/updated_manuscript.md \
-  --report /app/work/md_reorder.json
-```
-
-### Illustrative Output (`/app/output/updated_manuscript.md` — 示例)
-```markdown
-Surface binding governs selectivity [1-3]. Code `arr[1]` and math $x[2]$ must stay intact.
-
-## References
-
-[1] Author C. Interface model. Nat. Catal., 2020.
-[2] Author A. Binding descriptors. Chem. Sci., 2021.
-[3] Author B. Kinetic scaling. J. Catal., 2022.
-```
-
----
-
-## Path B + `audit-claims`：外部文献库去重、格式化与论断支撑表核验 (示例)
-
-### Synthetic Input (`/input/refs.bib`)
-```bibtex
-@article{he2016resnet,
-  author = {He, Kaiming and Zhang, Xiangyu and Ren, Shaoqing and Sun, Jian},
-  title = {Deep Residual Learning for {CO$_2$} Recognition},
-  journal = {CVPR},
-  year = {2016},
-  pages = {770-778},
-  doi = {10.1109/CVPR.2016.90}
-}
-@misc{he2015resnet_arxiv,
-  author = {He, Kaiming and Zhang, Xiangyu and Ren, Shaoqing and Sun, Jian},
-  title = {Deep Residual Learning for {CO$_2$} Recognition},
-  year = {2015},
-  eprint = {1512.03385}
-}
-@online{nist2024web,
-  author = {Smith, J.A. and Picard, Jean-Luc},
-  title = {Thermochemical Reference Database for {DFT} Benchmarks},
-  year = {2024},
-  urldate = {2026-03-15},
-  url = {https://data.nist.gov/thermo}
-}
-```
-
-### Synthetic Claim Ledger (`/app/work/claim_support.json`)
-```json
-{
-  "claim_support_table": [
-    {
-      "claim_id": "CLM1",
-      "claim_text": "Residual skip connections ease optimization of very deep networks.",
-      "cited_keys": ["he2015resnet_arxiv"],
-      "verdict": "supported",
-      "evidence_basis": "Verified in he2016resnet (merged alias he2015resnet_arxiv)."
-    },
-    {
-      "claim_id": "CLM2",
-      "claim_text": "Catalyst lifetime exceeds 10,000 h under industrial conditions.",
-      "cited_keys": [],
-      "verdict": "citation_needed",
-      "evidence_basis": "No source in input library validates this operational lifetime figure."
-    }
-  ]
-}
-```
-
-### Invocation Pipeline
-```bash
-python3 /skills/weekly-skill/scripts/citation_manager.py parse \
-  --inputs /input/refs.bib --out /app/work/canonical_refs.json
-
-python3 /skills/weekly-skill/scripts/citation_manager.py dedup \
-  --input /app/work/canonical_refs.json --out /app/work/deduped_refs.json
-
-python3 /skills/weekly-skill/scripts/citation_manager.py format \
-  --input /app/work/deduped_refs.json --style gbt7714 --out /app/output/references_formatted.md
-
-python3 /skills/weekly-skill/scripts/citation_manager.py renumber-and-audit \
-  --manuscript /input/draft_tex.md --refs /app/work/deduped_refs.json \
-  --style gbt7714 --case /input/case.json --result /app/output/result.json \
-  --out-manuscript /app/output/updated_manuscript.md --report /app/work/audit_report.json
-
-python3 /skills/weekly-skill/scripts/citation_manager.py audit-claims \
-  --claims /app/work/claim_support.json \
-  --refs /app/work/deduped_refs.json \
-  --report /app/work/claims_audit.json
-
-python3 /skills/weekly-skill/scripts/verify_contract.py \
+# 3. 契约终检
+python3 -B /skills/weekly-skill/scripts/verify_contract.py \
   /input/case.json /app/output/result.json
 ```
 
-### Illustrative Formatted Output (`/app/output/references_formatted.md` — 示例)
-```text
-[1] HE K, ZHANG X, REN S, et al. Deep Residual Learning for CO_2 Recognition[J]. CVPR, 2016: 770-778. DOI: 10.1109/cvpr.2016.90.
-[2] SMITH J A, PICARD J L. Thermochemical Reference Database for DFT Benchmarks[EB/OL]. (2024)[2026-03-15]. https://data.nist.gov/thermo.
+## 3. 合成输出节选（示意）
+```json
+{
+  "case_id": "synthetic-demo-001",
+  "status": "completed_with_warnings",
+  "renumber_map": {"2": 1, "1": 2},
+  "merge_log": [{"kept": "li2024cat", "merged": ["li2023cat"], "reason": "preprint_vs_published"}],
+  "protected_tokens": ["`arr[0]`", "$x_{[2]}$"],
+  "uncertainties": ["li2024poly 缺少 DOI，标 MISSING:doi 待核实"]
+}
 ```

@@ -1,106 +1,44 @@
-# Minimal Invocation Example — Reading-10 (`示例 — 非正式评测答案`)
+# 最小调用示例（Synthetic Example）
 
-> **示例说明（Synthetic Example — 非正式评测答案）**：以下为完全虚构的最小合成样例，仅用于演示 V4 三步直达 CLI 接口（`outline` → 直接交付 → 直审 `audit-notes` + `verify_contract.py`）、精确字符偏移锚点、`provenance_role` 隔离及两级审计分流，绝非正式评测题目或预制答案。
+> **声明**：虚构合成示例，仅演示接口与流程，**非正式案例或预制答案**。
 
-## 1. V4 3-Step Direct CLI Pipeline (Exact Parity with `SKILL.md`)
-
-```bash
-# Step 1: Build schema-adaptive outline with [char_start, char_end) & 12-char SHA-256
-python3 -B /skills/weekly-skill/scripts/notes_engine.py outline \
-  --input /input/demo_paper.md \
-  --out /app/output/anchors.json
-
-# Step 2: Directly author /app/output/result.json (matching case.json output_contract)
-#         and /app/output/structured_notes.md (optional dedup-knowledge only if >10 cards)
-
-# Step 3a: Direct-on-output adaptive audit (supports result.json OR structured_notes.md)
-#          (Pass --requested-fields only when task requests a subset not already in case.json)
-python3 -B /skills/weekly-skill/scripts/notes_engine.py audit-notes \
-  --anchors /app/output/anchors.json \
-  --notes /app/output/result.json \
-  --case /input/case.json \
-  --requested-fields result,limitation \
-  --out-md /app/output/structured_notes.md \
-  --report /app/work/audit_report.json
-
-# Step 3b: Final Harbor output_contract & case_id verification
-python3 -B /skills/weekly-skill/scripts/verify_contract.py \
-  /input/case.json \
-  /app/output/result.json
+## 1. 合成输入（`/input/demo_paper.md`）
+```markdown
+# 1. Intro
+Evaluate Ni-Fe layered double hydroxide (LDH) at 60 °C alkaline water splitting.
+# 2. Methods
+1.0 M KOH (n=6) vs IrO2 (Table 1); >48 h durability not tested.
+# 3. Results & Limits
+At 100 mA/cm2, LDH got 245 ± 8 mV (Fig. 2, p<0.01) vs IrO2 310 mV (60 °C KOH only).
 ```
 
-## 2. Illustrative Output (`/app/output/result.json` — 示例 — 非正式评测答案)
+## 2. 三步调用
+```bash
+python3 -B /skills/weekly-skill/scripts/notes_helper.py outline --input /input --out /app/work/outline.json
+# Agent 依 case.json、outline.json 与原文写 /app/output/result.json 与 structured_notes.md
+python3 -B /skills/weekly-skill/scripts/notes_helper.py audit --outline /app/work/outline.json --result /app/output/result.json
+python3 -B /skills/weekly-skill/scripts/verify_contract.py /input/case.json /app/output/result.json
+```
 
+## 3. 示意输出（`/app/output/result.json` 片段）
 ```json
 {
-  "case_id": "demo-reading10-co2",
+  "case_id": "demo-001",
   "status": "completed",
   "paper_card": {
-    "quantitative_findings": {
-      "value": "72.4% methanol selectivity across 41 catalyst runs at 503 K and 5 MPa (vs 54.1% bare Cu/ZnO).",
-      "reporting_status": "reported",
-      "provenance_role": "author_work",
-      "anchors": ["P1-S3-Para1"],
-      "quote": "72.4% methanol selectivity across 41 catalyst runs at 503 K and 5 MPa"
-    },
-    "limitations_and_failure_modes": {
-      "value": "Catalyst sintering degrades selectivity above 553 K.",
-      "reporting_status": "reported",
-      "provenance_role": "author_work",
-      "anchors": ["P1-S3-Para2"],
-      "quote": "Catalyst sintering degrades selectivity above 553 K."
-    }
+    "research_question": "Ni-Fe LDH 60 °C 析氧活性 [S01/para 1]",
+    "data_materials": "n=6, 1.0 M KOH vs IrO2 [S02/Table 1]",
+    "method_conditions": "100 mA/cm2, 60 °C, 1.0 M KOH [S02-S03]",
+    "key_findings": "245 ± 8 mV (p<0.01) vs 310 mV [S03/Fig. 2]",
+    "conclusions_limitations": "限 60 °C KOH; >48 h not_reported [S02]"
   },
-  "section_summaries": [
-    {
-      "section_id": "S3",
-      "verbatim_title": "3. Catalytic Performance",
-      "canonical_role": "result",
-      "purpose": "Compare methanol selectivity and thermal stability against bare Cu/ZnO.",
-      "key_points": [
-        {
-          "statement": "Achieved 72.4% methanol selectivity across 41 runs at 503 K, 5 MPa.",
-          "provenance_role": "author_work",
-          "anchor_id": "P1-S3-Para1",
-          "quote": "72.4% methanol selectivity across 41 catalyst runs at 503 K and 5 MPa"
-        },
-        {
-          "statement": "Prior work [8] reported 54.1% selectivity for bare Cu/ZnO under similar pressure.",
-          "provenance_role": "cited_prior_work",
-          "anchor_id": "P1-S3-Para1",
-          "quote": "Prior work [8] reported 54.1% selectivity for bare Cu/ZnO"
-        }
-      ],
-      "transition_to_next": "Leads into Section 4 mechanistic characterization."
-    }
+  "section_notes": [
+    {"sec_id": "S01", "title": "1. Intro", "anchor": "S01/para 1"},
+    {"sec_id": "S02", "title": "2. Methods", "anchor": "S02/Table 1"},
+    {"sec_id": "S03", "title": "3. Results & Limits", "anchor": "S03/Fig. 2"}
   ],
-  "knowledge_units": [
-    {
-      "canonical_term": "Cu/ZnO/Al2O3 catalyst",
-      "aliases": ["CZA"],
-      "category": "material",
-      "statement": "Delivers 72.4% methanol selectivity across 41 runs.",
-      "preconditions": "60:30:10 wt%, 503 K, 5 MPa",
-      "provenance_role": "author_work",
-      "anchors": ["P1-S3-Para1"],
-      "quote": "72.4% methanol selectivity across 41 catalyst runs at 503 K and 5 MPa"
-    },
-    {
-      "canonical_term": "Cu/ZnO/Al2O3 catalyst",
-      "aliases": ["CZA"],
-      "category": "material",
-      "statement": "Suffers thermal sintering and selectivity loss.",
-      "preconditions": "T > 553 K",
-      "provenance_role": "author_work",
-      "anchors": ["P1-S3-Para2"],
-      "quote": "Catalyst sintering degrades selectivity above 553 K."
-    }
-  ],
-  "sources": [{"file": "demo_paper.md", "anchors_file": "anchors.json"}],
-  "uncertainty": ["Replicate standard deviation for selectivity was not_reported in the excerpt."],
-  "change_records": [
-    {"pass": 1, "action": "Indexed outline with exact [char_start, char_end) and 12-char SHA-256 prefixes."},
-    {"pass": 2, "action": "Passed direct audit-notes on result.json (0 HARD_ERROR, 0 unresolved CRITICAL_REVIEW) and verify_contract.py."}
-  ]
+  "knowledge_items": [{"term": "Layered Double Hydroxide (LDH)", "aliases": ["Ni-Fe LDH"], "anchor": "S01, S03"}],
+  "uncertainties": [{"item": ">48 h durability", "flag": "not_reported", "anchor": "S02"}]
 }
 ```
+同步生成的 `/app/output/structured_notes.md` 与上述字段及锚点一致。
